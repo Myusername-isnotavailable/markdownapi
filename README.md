@@ -1,88 +1,48 @@
 # MarkdownAPI
 
-**Convert any webpage to clean, AI-ready markdown with one API call.**
+MarkdownAPI is an open-source reference implementation for turning readable HTML into clean Markdown with [Mozilla Readability](https://github.com/mozilla/readability) and [Turndown](https://github.com/mixmark-io/turndown).
 
-Built for RAG pipelines, LLM agents, content workflows, and AI applications. Powered by Mozilla Readability.
+The historical Express API remains in this repository for reference. It is **not an active hosted service**: do not rely on the old Railway URL, pricing, API-key flow, uptime, or payment pages.
 
-## Quick Start
+## MarkdownAPI Starter
+
+`MarkdownAPI Starter` is the supported, free local workflow. It converts one public HTML page directly on your machine and writes one Markdown file.
+
+### Requirements
+
+- Node.js 18+
+- For the repository checkout: dependencies installed with `npm install`
+- For the portable Agensi skill ZIP: enter `skills/markdownapi-starter` and run `npm ci` once; the ZIP includes its own pinned dependency manifest
+
+### Run
 
 ```bash
-curl https://markdownapi-production.up.railway.app/api/markdown?url=https://example.com
+npm run starter -- "https://example.com/article" "./article.md"
 ```
 
-Response:
-```json
-{
-  "url": "https://example.com",
-  "title": "Example Domain",
-  "excerpt": "This domain is for use in documentation examples...",
-  "wordCount": 17,
-  "markdown": "# Example Domain\n\nThis domain is for use...",
-  "contentLength": 149,
-  "fetchedAt": "2026-07-06T21:33:23.293Z"
-}
+The output path is optional. Without it, the script writes `markdownapi-<hostname>.md` to the current directory.
+
+### Scope and limits
+
+- One public HTTP/HTTPS URL per run.
+- Direct HTML download only; no JavaScript rendering, browser automation, login, CAPTCHA or paywall bypass, proxy rotation, cookies, or API keys.
+- Local/private-network URLs and URLs with embedded credentials are rejected.
+- Requests time out after 15 seconds; HTML pages are limited to 10 MB.
+- The output is one Markdown file. Starter does not batch URLs, create manifests, summaries, citations, or RAG source packs.
+
+The portable skill package is in [`skills/markdownapi-starter`](skills/markdownapi-starter). Its `SKILL.md` documents safe activation and usage for compatible coding agents.
+
+## Test
+
+```bash
+npm test
 ```
 
-## Why MarkdownAPI?
+Tests use local HTML fixtures and make no network requests.
 
-- **LLM-Optimized** — Clean markdown uses ~65% fewer tokens than raw HTML
-- **One Endpoint** — Simple GET request, works with any language
-- **Readability Engine** — Powered by Mozilla Readability, strips ads/nav/clutter
-- **Fast & Reliable** — Deployed on Railway global infrastructure
+## Legacy API
 
-## API Reference
-
-### Convert URL to Markdown
-
-```
-GET /api/markdown?url=https://example.com
-```
-
-Optional: Include your API key for higher limits:
-```
-curl -H "x-api-key: YOUR_KEY" /api/markdown?url=https://example.com
-```
-
-### Health Check
-
-```
-GET /api/status
-```
-
-### Error Codes
-
-| Code | Meaning |
-|------|---------|
-| 400 | Missing or invalid URL |
-| 401 | API key required |
-| 403 | Invalid or expired API key |
-| 429 | Rate limit exceeded |
-| 502 | Failed to fetch the URL |
-| 504 | Request timed out |
-
-## Pricing
-
-| Plan | Price | Requests/mo | Rate Limit |
-|------|-------|-------------|------------|
-| Free | $0 | 100 | 5 req/min |
-| Pro | $9/mo | 10,000 | 100 req/min |
-| Business | $29/mo | 100,000 | 500 req/min |
-
-## Roadmap
-
-- [ ] Batch URL processing
-- [ ] Custom output formats (JSON, plain text)
-- [ ] Webhook delivery
-- [ ] SDK packages (Python, Node.js, Go)
-- [ ] Full-text RSS output
-- [ ] Screenshot capture
-
-## Tech Stack
-
-- Node.js + Express 5
-- Mozilla Readability + JSDOM
-- Turndown (HTML→Markdown)
-- Deployed on Railway
+For historical code context only, the original service exposed `GET /api/markdown?url=https://example.com`. It is not supported as a production endpoint. Use the local Starter workflow above instead.
 
 ## License
 

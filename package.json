@@ -3,9 +3,14 @@
   "version": "1.0.0",
   "description": "URL to Clean Markdown API — for AI, LLM pipelines, and RAG systems",
   "main": "src/index.js",
+  "bin": {
+    "markdownapi-starter": "skills/markdownapi-starter/scripts/convert-url.js"
+  },
   "scripts": {
     "start": "node src/index.js",
-    "dev": "node --watch src/index.js"
+    "dev": "node --watch src/index.js",
+    "starter": "node skills/markdownapi-starter/scripts/convert-url.js",
+    "test": "node --test"
   },
   "keywords": [
     "markdown",

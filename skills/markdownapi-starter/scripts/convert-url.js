@@ -1,0 +1,169 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('fs/promises');
+const path = require('path');
+const { JSDOM } = require('jsdom');
+const { Readability } = require('@mozilla/readability');
+const TurndownService = require('turndown');
+
+const REQUEST_TIMEOUT_MS = 15_000;
+const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
+const MIN_ARTICLE_TEXT_LENGTH = 80;
+
+const turndown = new TurndownService({
+  headingStyle: 'atx',
+  codeBlockStyle: 'fenced',
+  emDelimiter: '*'
+});
+
+function usage() {
+  return [
+    'Usage: node scripts/convert-url.js <public-http-url> [output-file]',
+    '',
+    'Fetches one public HTML page and writes clean Markdown.',
+    'The optional output-file defaults to markdownapi-<hostname>.md in the current directory.'
+  ].join('\n');
+}
+
+function validatePublicHttpUrl(input) {
+  let url;
+  try {
+    url = new URL(input);
+  } catch {
+    throw new Error('URL must be a valid absolute HTTP or HTTPS URL.');
+  }
+
+  if (!['http:', 'https:'].includes(url.protocol)) {
+    throw new Error('Only HTTP and HTTPS URLs are supported.');
+  }
+  if (url.username || url.password) {
+    throw new Error('URLs with embedded credentials are not supported.');
+  }
+  if (isPrivateHostname(url.hostname)) {
+    throw new Error('Only public URLs are supported.');
+  }
+  return url;
+}
+
+function isPrivateHostname(hostname) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host === '::' || host === '::1' || host.endsWith('.localhost')) return true;
+  if (isPrivateIpv4(host)) return true;
+  if (host.startsWith('::ffff:')) return isPrivateIpv4(mappedIpv4(host.slice('::ffff:'.length)));
+  if (host.startsWith('::')) return isPrivateIpv4(mappedIpv4(host.slice(2)));
+
+  const firstSegment = Number.parseInt(host.split(':', 1)[0], 16);
+  if (Number.isFinite(firstSegment) && firstSegment >= 0xfc00 && firstSegment <= 0xfdff) return true;
+  return Number.isFinite(firstSegment) && firstSegment >= 0xfe80 && firstSegment <= 0xfebf;
+}
+
+function isPrivateIpv4(host) {
+  if (/^127\./.test(host) || /^0\./.test(host) || /^10\./.test(host) || /^169\.254\./.test(host) || /^192\.168\./.test(host)) return true;
+  const match = host.match(/^172\.(\d+)\./);
+  return Boolean(match && Number(match[1]) >= 16 && Number(match[1]) <= 31);
+}
+
+function mappedIpv4(words) {
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(words)) return words;
+  const parts = words.split(':');
+  if (parts.length !== 2 || parts.some((part) => !/^[0-9a-f]{1,4}$/i.test(part))) return '';
+  const value = (Number.parseInt(parts[0], 16) * 0x10000) + Number.parseInt(parts[1], 16);
+  return [
+    Math.floor(value / 0x1000000) % 0x100,
+    Math.floor(value / 0x10000) % 0x100,
+    Math.floor(value / 0x100) % 0x100,
+    value % 0x100
+  ].join('.');
+}
+
+function defaultOutputPath(url, cwd = process.cwd()) {
+  const safeHost = url.hostname.replace(/[^a-z0-9.-]/gi, '-').replace(/^-+|-+$/g, '') || 'page';
+  return path.join(cwd, `markdownapi-${safeHost}.md`);
+}
+
+function convertHtml(url, html) {
+  const dom = new JSDOM(html, { url: url.href });
+  const article = new Readability(dom.window.document).parse();
+  if (!article || !article.content || article.textContent.trim().length < MIN_ARTICLE_TEXT_LENGTH) {
+    throw new Error('Could not extract readable article content from this page.');
+  }
+
+  const markdown = turndown.turndown(article.content).trim();
+  if (!markdown) {
+    throw new Error('Could not produce Markdown from this page.');
+  }
+  const title = article.title || '';
+  const titledMarkdown = title ? `# ${title}\n\n${markdown}` : markdown;
+  return { title, markdown: `${titledMarkdown}\n` };
+}
+
+async function fetchHtml(url, fetchImpl = global.fetch) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetchImpl(url, {
+      signal: controller.signal,
+      redirect: 'error',
+      headers: { 'User-Agent': 'MarkdownAPI-Starter/1.0' }
+    });
+    if (!response.ok) {
+      throw new Error(`Request failed with HTTP ${response.status}.`);
+    }
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
+      throw new Error('URL did not return an HTML document.');
+    }
+    const contentLength = Number(response.headers.get('content-length'));
+    if (Number.isFinite(contentLength) && contentLength > MAX_RESPONSE_BYTES) {
+      throw new Error('Page is larger than the 10 MB Starter limit.');
+    }
+    const buffer = await response.arrayBuffer();
+    if (buffer.byteLength > MAX_RESPONSE_BYTES) {
+      throw new Error('Page is larger than the 10 MB Starter limit.');
+    }
+    return Buffer.from(buffer).toString('utf8');
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Error('Request timed out after 15 seconds.');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function run(argv = process.argv.slice(2), options = {}) {
+  if (argv.length < 1 || argv.length > 2 || argv[0] === '--help' || argv[0] === '-h') {
+    throw new Error(usage());
+  }
+  const url = validatePublicHttpUrl(argv[0]);
+  const cwd = options.cwd || process.cwd();
+  const outputPath = path.resolve(cwd, argv[1] || defaultOutputPath(url, cwd));
+  const html = await fetchHtml(url, options.fetchImpl);
+  const result = convertHtml(url, html);
+  await (options.writeFile || fs.writeFile)(outputPath, result.markdown, 'utf8');
+  return { ...result, outputPath };
+}
+
+if (require.main === module) {
+  run().then(
+    ({ title, outputPath }) => console.log(`Wrote${title ? ` “${title}”` : ''} to ${outputPath}`),
+    (error) => {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+  );
+}
+
+module.exports = {
+  MAX_RESPONSE_BYTES,
+  MIN_ARTICLE_TEXT_LENGTH,
+  convertHtml,
+  defaultOutputPath,
+  fetchHtml,
+  isPrivateHostname,
+  isPrivateIpv4,
+  mappedIpv4,
+  run,
+  usage,
+  validatePublicHttpUrl
+};

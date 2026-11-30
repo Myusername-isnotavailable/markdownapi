@@ -1,0 +1,22 @@
+{
+  "name": "markdownapi-starter",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local one-page HTML to Markdown conversion skill.",
+  "type": "commonjs",
+  "bin": {
+    "markdownapi-starter": "scripts/convert-url.js"
+  },
+  "scripts": {
+    "start": "node scripts/convert-url.js",
+    "test": "node --test test/**/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@mozilla/readability": "0.6.0",
+    "jsdom": "29.1.1",
+    "turndown": "7.2.4"
+  }
+}
