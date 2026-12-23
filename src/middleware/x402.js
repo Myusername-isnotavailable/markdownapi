@@ -1,0 +1,158 @@
+'use strict';
+
+const path = require('node:path');
+const { readJsonSafe, writeJsonAtomic } = require('../lib/store');
+
+const BASE_USDC_CONTRACT = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+const TRANSFER_EVENT_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+const DEFAULT_RPC_URL = process.env.BASE_RPC_URL || 'https://mainnet.base.org';
+const DEFAULT_PRICE_USDC = process.env.X402_PRICE_USDC || '0.01';
+const DEFAULT_RECEIPTS_PATH = process.env.X402_RECEIPTS_PATH || path.join(__dirname, '..', '..', 'data', 'x402-receipts.json');
+
+function toMicroUsdc(decimalString) {
+  const [whole = '0', frac = ''] = String(decimalString).split('.');
+  const padded = (frac + '000000').slice(0, 6);
+  return BigInt(whole) * 1_000_000n + BigInt(padded);
+}
+
+function padTopicAddress(address) {
+  const clean = String(address || '').toLowerCase().replace(/^0x/, '');
+  if (!/^[0-9a-f]{40}$/.test(clean)) return '';
+  return '0x' + clean.padStart(64, '0');
+}
+
+function parsePaymentHeader(headerValue) {
+  if (!headerValue) return null;
+  const trimmed = String(headerValue).trim();
+  if (/^0x[0-9a-fA-F]{64}$/.test(trimmed)) {
+    return { txHash: trimmed.toLowerCase() };
+  }
+  try {
+    const decoded = JSON.parse(Buffer.from(trimmed, 'base64').toString('utf8'));
+    if (decoded && typeof decoded.txHash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(decoded.txHash.trim())) {
+      return { txHash: decoded.txHash.trim().toLowerCase() };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function verifyBaseUsdcTx({ txHash, walletAddress, minMicroUsdc, rpcUrl = DEFAULT_RPC_URL, fetchImpl = global.fetch }) {
+  const expectedToTopic = padTopicAddress(walletAddress);
+  if (!expectedToTopic) {
+    return { valid: false, reason: 'Server x402 wallet not configured' };
+  }
+
+  const res = await fetchImpl(rpcUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'eth_getTransactionReceipt',
+      params: [txHash]
+    })
+  });
+
+  if (!res.ok) {
+    return { valid: false, reason: `Base RPC error: HTTP ${res.status}` };
+  }
+  const payload = await res.json();
+  const receipt = payload && payload.result;
+  if (!receipt) {
+    return { valid: false, reason: 'Transaction receipt not found yet on Base' };
+  }
+  if (receipt.status !== '0x1') {
+    return { valid: false, reason: 'Transaction failed on-chain' };
+  }
+
+  const logs = Array.isArray(receipt.logs) ? receipt.logs : [];
+  for (const log of logs) {
+    const addr = String(log.address || '').toLowerCase();
+    const topics = Array.isArray(log.topics) ? log.topics.map((t) => String(t).toLowerCase()) : [];
+    if (addr !== BASE_USDC_CONTRACT) continue;
+    if (topics.length < 3 || topics[0] !== TRANSFER_EVENT_TOPIC) continue;
+    if (topics[2] !== expectedToTopic) continue;
+    const transferred = BigInt(log.data || '0x0');
+    if (transferred >= minMicroUsdc) {
+      return { valid: true, amountMicroUsdc: transferred.toString(), txHash };
+    }
+  }
+
+  return { valid: false, reason: 'No matching USDC transfer to configured wallet found in transaction' };
+}
+
+function createX402Middleware(options = {}) {
+  const walletAddress = (options.walletAddress ?? process.env.X402_WALLET_ADDRESS ?? '').trim();
+  const priceUsdc = String(options.priceUsdc ?? DEFAULT_PRICE_USDC);
+  const minMicroUsdc = toMicroUsdc(priceUsdc);
+  const receiptsPath = options.receiptsPath || DEFAULT_RECEIPTS_PATH;
+  const rpcUrl = options.rpcUrl || DEFAULT_RPC_URL;
+  const fetchImpl = options.fetchImpl || global.fetch;
+
+  return async function x402Gate(req, res, next) {
+    if (!walletAddress) {
+      return res.status(503).json({ error: 'x402 payment endpoint is not configured yet (missing X402_WALLET_ADDRESS)' });
+    }
+
+    const header = req.headers['x-pay'] || req.headers['x-payment'];
+    if (!header) {
+      res.setHeader('X-402-Version', '1');
+      res.setHeader('X-402-Price', priceUsdc);
+      res.setHeader('X-402-Currency', 'USDC');
+      res.setHeader('X-402-Network', 'base');
+      res.setHeader('X-402-Wallet', walletAddress);
+      return res.status(402).json({
+        error: 'Payment required',
+        version: '1',
+        price: priceUsdc,
+        currency: 'USDC',
+        network: 'base',
+        tokenContract: BASE_USDC_CONTRACT,
+        wallet: walletAddress,
+        instructions: 'Send Base USDC to wallet and retry with X-Pay: <base64({txHash}) or 0x-txHash>'
+      });
+    }
+
+    const parsed = parsePaymentHeader(header);
+    if (!parsed) {
+      return res.status(402).json({ error: 'Invalid X-Pay header format. Expected 0x txHash or base64 JSON { txHash }.' });
+    }
+
+    const used = readJsonSafe(receiptsPath, {});
+    if (used[parsed.txHash]) {
+      return res.status(402).json({ error: 'Payment transaction already redeemed (anti-replay)' });
+    }
+
+    try {
+      const check = await verifyBaseUsdcTx({
+        txHash: parsed.txHash,
+        walletAddress,
+        minMicroUsdc,
+        rpcUrl,
+        fetchImpl
+      });
+      if (!check.valid) {
+        return res.status(402).json({ error: 'Payment verification failed', reason: check.reason });
+      }
+      used[parsed.txHash] = {
+        redeemedAt: new Date().toISOString(),
+        amountMicroUsdc: check.amountMicroUsdc,
+        url: req.query.url || ''
+      };
+      writeJsonAtomic(receiptsPath, used);
+      req.x402Payment = check;
+      return next();
+    } catch (err) {
+      return res.status(502).json({ error: 'Failed to verify Base payment on-chain', details: err.message });
+    }
+  };
+}
+
+module.exports = {
+  createX402Middleware,
+  verifyBaseUsdcTx,
+  parsePaymentHeader,
+  toMicroUsdc
+};

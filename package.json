@@ -1,20 +1,24 @@
 {
   "name": "markdownapi",
-  "version": "1.0.0",
-  "description": "URL to Clean Markdown API — for AI, LLM pipelines, and RAG systems",
+  "version": "1.1.0",
+  "description": "URL to Clean Markdown API & MCP — for AI, LLM pipelines, and RAG systems",
   "main": "src/index.js",
   "bin": {
-    "markdownapi-starter": "skills/markdownapi-starter/scripts/convert-url.js"
+    "markdownapi-starter": "skills/markdownapi-starter/scripts/convert-url.js",
+    "markdownapi-mcp": "scripts/mcp-server.js"
   },
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
+    "mcp": "node scripts/mcp-server.js",
     "starter": "node skills/markdownapi-starter/scripts/convert-url.js",
-    "test": "node --test"
+    "test": "node --test test/*.test.js"
   },
   "keywords": [
     "markdown",
     "api",
+    "mcp",
+    "x402",
     "url-to-markdown",
     "llm",
     "rag",

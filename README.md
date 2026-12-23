@@ -1,36 +1,53 @@
 # MarkdownAPI
 
-MarkdownAPI is an open-source reference implementation for turning readable HTML into clean Markdown with [Mozilla Readability](https://github.com/mozilla/readability) and [Turndown](https://github.com/mixmark-io/turndown).
+MarkdownAPI turns readable public HTML into clean Markdown using [Mozilla Readability](https://github.com/mozilla/readability) and [Turndown](https://github.com/mixmark-io/turndown).
 
-The historical Express API remains in this repository for reference. It is **not an active hosted service**: do not rely on the old Railway URL, pricing, API-key flow, uptime, or payment pages.
+It ships three ways to run:
+1. **MarkdownAPI Starter** (`skills/markdownapi-starter`) — free local CLI & portable `SKILL.md` for one public URL.
+2. **Local MCP Server** (`npm run mcp`) — stdio MCP server exposing `convert_url_to_markdown` to Claude Code, Codex, Cursor, and other MCP clients.
+3. **Self-Hosted Express API** (`src/index.js`) — SSRF-hardened REST service with API key quotas, `x402` Base USDC verification (`/api/x402/markdown`), and BTC Mempool/Blockstream order verification (`/api/payment/*`). *(Not hosted at the old `markdownapi.com` or Railway URLs.)*
 
-## MarkdownAPI Starter
-
-`MarkdownAPI Starter` is the supported, free local workflow. It converts one public HTML page directly on your machine and writes one Markdown file.
-
-### Requirements
-
-- Node.js 18+
-- For the repository checkout: dependencies installed with `npm install`
-- For the portable Agensi skill ZIP: enter `skills/markdownapi-starter` and run `npm ci` once; the ZIP includes its own pinned dependency manifest
-
-### Run
+## MarkdownAPI Starter (Local CLI / Skill)
 
 ```bash
 npm run starter -- "https://example.com/article" "./article.md"
 ```
 
-The output path is optional. Without it, the script writes `markdownapi-<hostname>.md` to the current directory.
+- One public `http://` or `https://` URL per run (no JS rendering, login, CAPTCHA, or paywall bypass).
+- Local/private-network URLs and embedded credentials are rejected.
+- 15-second timeout and 10 MB HTML limit.
+- Published on Agensi: [MarkdownAPI Starter](https://www.agensi.io/skills/markdownapi-starter) (Free) and [MarkdownAPI Source Pack](https://www.agensi.io/skills/markdownapi-source-pack) ($12).
 
-### Scope and limits
+## Local MCP Server
 
-- One public HTTP/HTTPS URL per run.
-- Direct HTML download only; no JavaScript rendering, browser automation, login, CAPTCHA or paywall bypass, proxy rotation, cookies, or API keys.
-- Local/private-network URLs and URLs with embedded credentials are rejected.
-- Requests time out after 15 seconds; HTML pages are limited to 10 MB.
-- The output is one Markdown file. Starter does not batch URLs, create manifests, summaries, citations, or RAG source packs.
+Add to any MCP client supporting stdio:
 
-The portable skill package is in [`skills/markdownapi-starter`](skills/markdownapi-starter). Its `SKILL.md` documents safe activation and usage for compatible coding agents.
+```json
+{
+  "mcpServers": {
+    "markdownapi": {
+      "command": "node",
+      "args": ["scripts/mcp-server.js"]
+    }
+  }
+}
+```
+
+Exposes `convert_url_to_markdown` (`url`, optional `includeMetadata`).
+
+## Self-Hosted Express API
+
+Configure `.env` from [`.env.example`](.env.example), then start:
+
+```bash
+npm start
+```
+
+Endpoints:
+- `GET /api/status` — health check.
+- `GET /api/markdown?url=https://example.com` — public rate-limited conversion, or higher limits + quota tracking with `x-api-key`.
+- `GET /api/x402/markdown?url=https://example.com` — returns `402 Payment Required` (`USDC` on `base`) and verifies on-chain `Transfer` logs via Base RPC when `X-Pay` is supplied (with anti-replay tracking).
+- `POST /api/payment/create-order` & `GET /api/payment/check-order/:orderId` — creates a unique-satoshi BTC order and verifies payment via Mempool/Blockstream REST API before issuing an API key.
 
 ## Test
 
@@ -38,11 +55,7 @@ The portable skill package is in [`skills/markdownapi-starter`](skills/markdowna
 npm test
 ```
 
-Tests use local HTML fixtures and make no network requests.
-
-## Legacy API
-
-For historical code context only, the original service exposed `GET /api/markdown?url=https://example.com`. It is not supported as a production endpoint. Use the local Starter workflow above instead.
+All tests use local HTML fixtures and mocked RPC/explorer responses (no live network calls).
 
 ## License
 

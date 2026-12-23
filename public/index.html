@@ -3,49 +3,44 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MarkdownAPI — URL to Clean Markdown for AI & LLM Pipelines</title>
-  <meta name="description" content="Convert any webpage to clean markdown with one API call. Built for AI developers, RAG pipelines, and LLM applications.">
+  <title>MarkdownAPI — URL to Clean Markdown for AI, MCP & RAG</title>
+  <meta name="description" content="Convert any public webpage to clean markdown with one API call, MCP server, or local CLI skill. Built for AI agents and RAG pipelines.">
   <style>
-    :root { --bg: #0f0f0f; --fg: #e8e8e8; --accent: #6c5ce7; --accent2: #00cec9; --muted: #888; }
+    :root { --bg: #0f0f0f; --fg: #e8e8e8; --accent: #6c5ce7; --accent2: #00cec9; --muted: #999; }
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.6; }
-    .container { max-width: 900px; margin: 0 auto; padding: 0 24px; }
+    .container { max-width: 920px; margin: 0 auto; padding: 0 24px; }
     nav { padding: 20px 0; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #222; }
     nav .logo { font-size: 1.3rem; font-weight: 700; color: var(--accent2); }
-    nav a { color: var(--muted); text-decoration: none; margin-left: 24px; font-size: 0.9rem; }
+    nav a { color: var(--muted); text-decoration: none; margin-left: 20px; font-size: 0.9rem; }
     nav a:hover { color: var(--fg); }
-    .hero { padding: 80px 0 60px; text-align: center; }
-    .hero h1 { font-size: 2.8rem; font-weight: 800; margin-bottom: 16px; background: linear-gradient(135deg, var(--accent2), var(--accent)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
-    .hero p { font-size: 1.2rem; color: var(--muted); max-width: 600px; margin: 0 auto 32px; }
-    .cta-buttons { display: flex; gap: 16px; justify-content: center; flex-wrap: wrap; }
-    .btn { padding: 14px 32px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 1rem; display: inline-block; }
+    .hero { padding: 72px 0 48px; text-align: center; }
+    .hero h1 { font-size: 2.6rem; font-weight: 800; margin-bottom: 16px; background: linear-gradient(135deg, var(--accent2), var(--accent)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+    .hero p { font-size: 1.15rem; color: var(--muted); max-width: 640px; margin: 0 auto 28px; }
+    .cta-buttons { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+    .btn { padding: 12px 26px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 0.95rem; display: inline-block; cursor: pointer; border: none; }
     .btn-primary { background: var(--accent); color: white; }
     .btn-primary:hover { background: #5a4bd1; }
-    .btn-outline { border: 1px solid #333; color: var(--fg); }
+    .btn-outline { border: 1px solid #333; color: var(--fg); background: transparent; }
     .btn-outline:hover { border-color: var(--accent); }
-    .cmd-demo { background: #1a1a1a; border-radius: 12px; padding: 24px; margin: 40px auto; max-width: 700px; text-align: left; font-family: 'SF Mono', 'Fira Code', monospace; font-size: 0.85rem; }
+    .cmd-demo { background: #1a1a1a; border-radius: 12px; padding: 22px; margin: 36px auto; max-width: 720px; text-align: left; font-family: 'SF Mono', 'Fira Code', monospace; font-size: 0.85rem; overflow-x: auto; }
     .cmd-demo .comment { color: var(--muted); }
     .cmd-demo .output { color: var(--accent2); margin-top: 8px; }
-    section { padding: 60px 0; }
-    section h2 { font-size: 2rem; font-weight: 700; margin-bottom: 24px; }
-    .features-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 24px; }
-    .feature-card { background: #1a1a1a; border-radius: 12px; padding: 24px; border: 1px solid #222; }
-    .feature-card h3 { margin-bottom: 8px; color: var(--accent2); }
-    .feature-card p { color: var(--muted); font-size: 0.9rem; }
-    .pricing-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 24px; }
-    .pricing-card { background: #1a1a1a; border-radius: 12px; padding: 32px 24px; text-align: center; border: 1px solid #222; }
-    .pricing-card.featured { border-color: var(--accent); position: relative; }
-    .pricing-card.featured::before { content: 'Popular'; position: absolute; top: -12px; left: 50%; transform: translateX(-50%); background: var(--accent); color: white; padding: 4px 16px; border-radius: 20px; font-size: 0.8rem; font-weight: 600; }
-    .pricing-card .price { font-size: 2.5rem; font-weight: 800; margin: 16px 0; }
-    .pricing-card .price span { font-size: 1rem; color: var(--muted); font-weight: 400; }
-    .pricing-card ul { list-style: none; margin: 24px 0; color: var(--muted); font-size: 0.9rem; }
-    .pricing-card ul li { padding: 8px 0; border-bottom: 1px solid #222; }
-    .pricing-card ul li:last-child { border-bottom: none; }
-    .docs pre { background: #1a1a1a; border-radius: 8px; padding: 16px; overflow-x: auto; font-size: 0.85rem; margin: 16px 0; }
-    .docs code { background: #1a1a1a; padding: 2px 6px; border-radius: 4px; font-size: 0.85rem; }
-    .response-demo { background: #0d1117; border-radius: 8px; padding: 16px; font-family: 'SF Mono', monospace; font-size: 0.8rem; overflow-x: auto; margin: 16px 0; }
-    footer { text-align: center; padding: 40px 0; color: var(--muted); font-size: 0.85rem; border-top: 1px solid #222; }
-    @media (max-width: 600px) { .hero h1 { font-size: 2rem; } }
+    section { padding: 48px 0; }
+    section h2 { font-size: 1.8rem; font-weight: 700; margin-bottom: 20px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 20px; }
+    .card { background: #1a1a1a; border-radius: 12px; padding: 24px; border: 1px solid #222; }
+    .card h3 { margin-bottom: 8px; color: var(--accent2); }
+    .card p, .card li { color: var(--muted); font-size: 0.92rem; }
+    .pricing-card { text-align: center; }
+    .pricing-card.featured { border-color: var(--accent); }
+    .pricing-card .price { font-size: 2.1rem; font-weight: 800; margin: 12px 0; }
+    .pricing-card ul { list-style: none; margin: 18px 0; }
+    .pricing-card li { padding: 6px 0; border-bottom: 1px solid #222; }
+    .pricing-card li:last-child { border-bottom: none; }
+    .docs pre { background: #1a1a1a; border-radius: 8px; padding: 14px; overflow-x: auto; font-size: 0.85rem; margin: 12px 0; }
+    .order-box { background: #151515; border: 1px solid #2a2a2a; border-radius: 10px; padding: 20px; margin-top: 20px; display: none; }
+    footer { text-align: center; padding: 36px 0; color: var(--muted); font-size: 0.85rem; border-top: 1px solid #222; }
   </style>
 </head>
 <body>
@@ -53,149 +48,123 @@
     <nav>
       <div class="logo">MarkdownAPI</div>
       <div>
-        <a href="#docs">Docs</a>
-        <a href="#pricing">Pricing</a>
-        <a href="https://github.com/Myusername-isnotavailable/markdownapi">GitHub</a>
+        <a href="#docs">API & MCP</a>
+        <a href="#pricing">Plans</a>
+        <a href="https://www.agensi.io/skills/markdownapi-source-pack" target="_blank" rel="noopener">Agensi Skill</a>
+        <a href="https://github.com/Myusername-isnotavailable/markdownapi" target="_blank" rel="noopener">GitHub</a>
       </div>
     </nav>
 
     <div class="hero">
-      <h1>Web to Markdown.<br>One API call.</h1>
-      <p>Convert any webpage to clean, AI-ready markdown. Built for RAG pipelines, LLM agents, and content workflows.</p>
+      <h1>Web to Clean Markdown.<br>API, MCP & CLI.</h1>
+      <p>Strip navigation, ads, and boilerplate from public webpages using Mozilla Readability and Turndown. Built for AI agents, MCP clients, and RAG pipelines.</p>
       <div class="cta-buttons">
-        <a href="#pricing" class="btn btn-primary">Get API Key →</a>
-        <a href="#docs" class="btn btn-outline">Read the Docs</a>
+        <a href="https://www.agensi.io/skills/markdownapi-starter" class="btn btn-primary" target="_blank" rel="noopener">Free Starter Skill →</a>
+        <a href="https://www.agensi.io/skills/markdownapi-source-pack" class="btn btn-outline" target="_blank" rel="noopener">Source Pack ($12)</a>
+        <a href="#docs" class="btn btn-outline">API & MCP Docs</a>
       </div>
       <div class="cmd-demo">
-        <div class="comment"># Convert a URL to clean markdown</div>
-        curl https://api.markdownapi.com/api/markdown?url=https://example.com<br>
-        <div class="output">{"title":"Example Domain","markdown":"# Example Domain\n\nThis domain is for use in illustrative examples..."}</div>
+        <div class="comment"># Convert a public URL to clean markdown</div>
+        curl "<span id="origin-preview"></span>/api/markdown?url=https://example.com"
+        <div class="output">{"url":"https://example.com","title":"Example Domain","wordCount":28,"markdown":"This domain is for use in illustrative examples..."}</div>
       </div>
     </div>
 
-    <section id="features">
-      <h2>Why MarkdownAPI?</h2>
-      <div class="features-grid">
-        <div class="feature-card">
-          <h3>LLM-Optimized</h3>
-          <p>Clean markdown uses ~65% fewer tokens than raw HTML. Save on API costs with every request.</p>
-        </div>
-        <div class="feature-card">
-          <h3>One Endpoint</h3>
-          <p>Simple GET request. No SDK required. Works with any language that speaks HTTP.</p>
-        </div>
-        <div class="feature-card">
-          <h3>Readability Engine</h3>
-          <p>Powered by Mozilla Readability. Strips ads, nav, and clutter — returns just the content.</p>
-        </div>
-        <div class="feature-card">
-          <h3>Developer First</h3>
-          <p>JSON responses, clear error messages, rate limit headers, and detailed API docs.</p>
-        </div>
-        <div class="feature-card">
-          <h3>RAG Ready</h3>
-          <p>Preserves heading hierarchy, code blocks, and lists for clean chunking and embedding.</p>
-        </div>
-        <div class="feature-card">
-          <h3>Fast & Reliable</h3>
-          <p>Deployed on global infrastructure. 99.9% uptime SLA on paid plans.</p>
-        </div>
-      </div>
-    </section>
-
     <section id="pricing">
-      <h2>Simple Pricing</h2>
-      <div class="pricing-grid">
-        <div class="pricing-card">
-          <h3>Free</h3>
-          <div class="price">$0<span>/mo</span></div>
+      <h2>Plans & Agent Payments</h2>
+      <div class="grid">
+        <div class="card pricing-card">
+          <h3>Starter (Local / Free API)</h3>
+          <div class="price">$0</div>
           <ul>
-            <li>100 requests/month</li>
-            <li>5 req/min rate limit</li>
-            <li>Basic support</li>
-            <li>Community access</li>
+            <li>Local CLI &amp; stdio MCP server</li>
+            <li>Public REST rate-limited tier</li>
+            <li>SSRF &amp; 10 MB safety limits</li>
           </ul>
-          <a href="#" class="btn btn-outline" style="width:100%">Get Started</a>
+          <a href="https://www.agensi.io/skills/markdownapi-starter" class="btn btn-outline" target="_blank" rel="noopener">Get Starter Skill</a>
         </div>
-        <div class="pricing-card featured">
-          <h3>Pro</h3>
-          <div class="price">$9<span>/mo</span></div>
+        <div class="card pricing-card featured">
+          <h3>Pro API Key (BTC)</h3>
+          <div class="price">0.00015 BTC</div>
           <ul>
-            <li>10,000 requests/month</li>
+            <li>10,000 requests / 30 days</li>
             <li>100 req/min rate limit</li>
-            <li>Priority support</li>
-            <li>API key management</li>
+            <li>Automatic mempool/chain key activation</li>
           </ul>
-          <a href="#" class="btn btn-primary" style="width:100%">Subscribe →</a>
+          <button class="btn btn-primary" onclick="createOrder('pro')">Pay with BTC →</button>
         </div>
-        <div class="pricing-card">
-          <h3>Business</h3>
-          <div class="price">$29<span>/mo</span></div>
+        <div class="card pricing-card">
+          <h3>Source Pack (Card / Stripe)</h3>
+          <div class="price">$12</div>
           <ul>
-            <li>100,000 requests/month</li>
-            <li>500 req/min rate limit</li>
-            <li>Premium support</li>
-            <li>SLA guarantee</li>
+            <li>1–10 URLs → cited RAG folder</li>
+            <li>Provenance manifest.json</li>
+            <li>Instant checkout on Agensi</li>
           </ul>
-          <a href="#" class="btn btn-outline" style="width:100%">Subscribe →</a>
+          <a href="https://www.agensi.io/skills/markdownapi-source-pack" class="btn btn-outline" target="_blank" rel="noopener">Buy on Agensi →</a>
         </div>
       </div>
-      <p style="text-align:center;color:var(--muted);margin-top:24px;font-size:0.9rem;">
-        Crypto accepted (BTC) — <a href="#crypto-payment" style="color:var(--accent2)">Pay with Bitcoin</a>
-      </p>
-    </section>
 
-    <section id="crypto-payment">
-      <h2>Pay with Bitcoin</h2>
-      <p style="color:var(--muted);margin-bottom:24px;">No credit card? No problem. Pay with Bitcoin and get your API key instantly.</p>
-      <div style="background:#1a1a1a;border-radius:12px;padding:32px;border:1px solid #222;text-align:center;">
-        <p style="margin-bottom:16px;">Send BTC to this address and your plan activates automatically:</p>
-        <div style="background:#0d1117;border-radius:8px;padding:16px;font-family:'SF Mono',monospace;font-size:0.9rem;word-break:break-all;margin-bottom:16px;">
-          1nAHQJC8MqL7qwypM6ZxmmeoVaYBkzP1c
-        </div>
-        <p style="color:var(--muted);font-size:0.85rem;">
-          Pro: 0.00015 BTC/mo • Business: 0.00048 BTC/mo<br>
-          After payment, email your TXID to activate@markdownapi.com to receive your API key.
-        </p>
+      <div id="order-box" class="order-box">
+        <h3 style="color:var(--accent2);margin-bottom:8px;">BTC Order <span id="order-id"></span></h3>
+        <p id="order-instructions" style="color:var(--muted);margin-bottom:12px;"></p>
+        <button class="btn btn-outline" onclick="checkOrder()">Check Payment Status</button>
+        <pre id="order-status" style="margin-top:12px;background:#0d1117;padding:12px;border-radius:8px;overflow-x:auto;"></pre>
       </div>
     </section>
 
-    <section id="docs">
-      <h2>API Reference</h2>
-      <h3>Convert URL to Markdown</h3>
-      <p>Send a GET request with the URL you want to convert:</p>
+    <section id="docs" class="docs">
+      <h2>API, x402 &amp; MCP Reference</h2>
+      <h3>1. REST Endpoint</h3>
       <pre>GET /api/markdown?url=https://example.com</pre>
-
-      <h4>Response</h4>
-      <div class="response-demo">
-{<br>
-  "url": "https://example.com",<br>
-  "title": "Example Domain",<br>
-  "excerpt": "This domain is for use in illustrative examples...",<br>
-  "wordCount": 42,<br>
-  "markdown": "# Example Domain\n\nThis domain is...",<br>
-  "contentLength": 1250,<br>
-  "fetchedAt": "2026-07-06T12:00:00.000Z"<br>
-}
-      </div>
-
-      <h4>Authentication</h4>
-      <p>For higher limits, include your API key in the header:</p>
-      <pre>curl -H "x-api-key: md_live_xxxxx" \</pre>
-      <pre>  https://api.markdownapi.com/api/markdown?url=https://example.com</pre>
-
-      <h4>Error Codes</h4>
-      <pre>400 - Missing or invalid URL
-401 - API key required
-403 - Invalid or expired API key
-429 - Rate limit exceeded
-502 - Failed to fetch the URL
-504 - Request timed out</pre>
+      <h3>2. Pay-per-request for AI Agents (x402 Base USDC)</h3>
+      <pre>GET /api/x402/markdown?url=https://example.com
+# Returns 402 Payment Required with X-402-* headers; retry with X-Pay: &lt;base-tx-hash&gt;</pre>
+      <h3>3. Local MCP Server (Claude Code, Codex, Cursor)</h3>
+      <pre>npm run mcp</pre>
     </section>
 
     <footer>
-      <p>MarkdownAPI — Built for the AI era. Questions? hello@markdownapi.com</p>
+      <p>MarkdownAPI — Open-source HTML-to-Markdown toolkit · <a href="https://github.com/Myusername-isnotavailable/markdownapi" style="color:var(--accent2)">GitHub</a></p>
     </footer>
   </div>
+  <script>
+    document.getElementById('origin-preview').textContent = window.location.origin;
+    let activeOrderId = null;
+
+    async function createOrder(plan) {
+      const box = document.getElementById('order-box');
+      const statusEl = document.getElementById('order-status');
+      box.style.display = 'block';
+      statusEl.textContent = 'Creating order...';
+      try {
+        const res = await fetch('/api/payment/create-order', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ plan })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          statusEl.textContent = JSON.stringify(data, null, 2);
+          return;
+        }
+        activeOrderId = data.orderId;
+        document.getElementById('order-id').textContent = data.orderId;
+        document.getElementById('order-instructions').textContent = data.instructions;
+        statusEl.textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        statusEl.textContent = 'Error: ' + err.message;
+      }
+    }
+
+    async function checkOrder() {
+      if (!activeOrderId) return;
+      const statusEl = document.getElementById('order-status');
+      statusEl.textContent = 'Checking blockchain...';
+      const res = await fetch('/api/payment/check-order/' + encodeURIComponent(activeOrderId));
+      const data = await res.json();
+      statusEl.textContent = JSON.stringify(data, null, 2);
+    }
+  </script>
 </body>
 </html>
