@@ -14,24 +14,51 @@ const { createApiKeyAuth } = require('./middleware/auth');
 const { createPaymentRouter } = require('./routes/payment');
 const { createX402Middleware } = require('./middleware/x402');
 
+function parseTrustProxy(val) {
+  if (val === 'true') return true;
+  if (val === 'false' || val === undefined || val === '') return 'loopback';
+  const num = Number.parseInt(val, 10);
+  return Number.isInteger(num) ? num : val;
+}
+
 function createApp(options = {}) {
   const app = express();
-  app.set('trust proxy', 1);
+  app.set('trust proxy', parseTrustProxy(options.trustProxy ?? process.env.TRUST_PROXY));
 
-  app.use(helmet({ contentSecurityPolicy: false }));
-  app.use(cors());
+  app.use(helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        imgSrc: ["'self'", 'data:'],
+        connectSrc: ["'self'"],
+        objectSrc: ["'none'"],
+        frameAncestors: ["'none'"]
+      }
+    }
+  }));
+
   app.use(compression());
   if (process.env.NODE_ENV !== 'test' && !options.disableLogging) {
     app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
   }
   app.use(express.json({ limit: '32kb' }));
 
-  const limiter = rateLimit({
+  const publicLimiter = rateLimit({
     windowMs: 60 * 1000,
     max: Number.parseInt(process.env.RATE_LIMIT_MAX || '30', 10),
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Too many requests. Use an API key or /api/x402/markdown for higher limits.' }
+  });
+
+  const paymentLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: Number.parseInt(process.env.PAYMENT_RATE_LIMIT_MAX || '20', 10),
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many payment requests. Please wait a minute.' }
   });
 
   app.get('/api/status', (req, res) => {
@@ -45,7 +72,7 @@ function createApp(options = {}) {
 
   const apiKeyAuth = createApiKeyAuth({ apiKeysPath: options.apiKeysPath });
   const x402Gate = createX402Middleware(options.x402 || {});
-  const markdownRouter = createMarkdownRouter({ fetchImpl: options.fetchImpl });
+  const markdownRouter = createMarkdownRouter({ fetchImpl: options.fetchImpl, lookupImpl: options.lookupImpl });
   const paymentRouter = createPaymentRouter({
     btcAddress: options.btcAddress,
     apiKeysPath: options.apiKeysPath,
@@ -55,25 +82,23 @@ function createApp(options = {}) {
     fetchImpl: options.fetchImpl
   });
 
-  // x402 pay-per-request endpoint (Base USDC verified on-chain)
-  app.use('/api/x402/markdown', x402Gate, markdownRouter);
+  // Open CORS for machine-callable markdown endpoints; restrict payment routes
+  app.use('/api/markdown', cors());
+  app.use('/api/x402/markdown', cors(), x402Gate, markdownRouter);
+  app.use('/api/payment', paymentLimiter, paymentRouter);
 
-  app.use('/api/', (req, res, next) => {
-    if (req.path === '/markdown' && req.method === 'GET' && !req.headers['x-api-key']) {
+  app.use('/api/markdown', (req, res, next) => {
+    if (req.method === 'GET' && !req.headers['x-api-key']) {
       req.rateLimitApplied = true;
-      return limiter(req, res, next);
-    }
-    if (req.path.startsWith('/payment/')) {
-      return next();
+      return publicLimiter(req, res, next);
     }
     return next();
-  }, (req, res, next) => {
-    if (req.path.startsWith('/payment/')) return next();
-    return apiKeyAuth(req, res, next);
-  });
+  }, apiKeyAuth, markdownRouter);
 
-  app.use('/api/markdown', markdownRouter);
-  app.use('/api/payment', paymentRouter);
+  // Explicit 404 for unknown /api/* routes before SPA fallback
+  app.use('/api', (req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
+  });
 
   app.use(express.static(path.join(__dirname, '..', 'public')));
 
@@ -92,9 +117,12 @@ function createApp(options = {}) {
 if (require.main === module) {
   const PORT = process.env.PORT || 3000;
   const app = createApp();
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`MarkdownAPI running on port ${PORT}`);
   });
+  server.requestTimeout = 30_000;
+  server.headersTimeout = 10_000;
+  server.keepAliveTimeout = 5_000;
 }
 
 module.exports = { createApp };

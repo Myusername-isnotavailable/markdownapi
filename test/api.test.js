@@ -7,6 +7,8 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { createApp } = require('../src/index');
+const { hashApiKey } = require('../src/middleware/auth');
+const { toMicroUsdc } = require('../src/middleware/x402');
 
 const articleHtml = fs.readFileSync(path.join(__dirname, 'fixtures', 'article.html'), 'utf8');
 
@@ -24,40 +26,61 @@ async function withServer(options, fn) {
   }
 }
 
-test('GET /api/markdown blocks SSRF targets and converts public fixture', async () => {
+test('GET /api/markdown blocks SSRF bypass vectors, DNS rebinding, and HPP, while allowing public domains', async () => {
   const fetchImpl = async () => new Response(articleHtml, {
     status: 200,
     headers: { 'content-type': 'text/html; charset=utf-8' }
   });
+  const lookupImpl = (host, opts, cb) => {
+    if (host === 'rebind.evil.test') {
+      return cb(null, [{ address: '127.0.0.1', family: 4 }]);
+    }
+    return cb(null, [{ address: '93.184.216.34', family: 4 }]);
+  };
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdapi-ssrf-'));
 
   await withServer({
     fetchImpl,
+    lookupImpl,
     apiKeysPath: path.join(tmpDir, 'keys.json'),
     ordersPath: path.join(tmpDir, 'orders.json')
   }, async (baseUrl) => {
-    const ssrf1 = await fetch(`${baseUrl}/api/markdown?url=http://127.0.0.1:3000/secret`);
-    assert.equal(ssrf1.status, 403);
+    for (const badUrl of [
+      'http://127.0.0.1:3000/secret',
+      'http://localhost./secret',
+      'http://169.254.169.254/latest/meta-data',
+      'http://100.64.0.1/cgnat',
+      'http://[::1]/admin',
+      'http://[::ffff:127.0.0.1]/admin',
+      'http://[::ffff:7f00:1]/admin',
+      'http://[::ffff:0:127.0.0.1]/admin',
+      'http://[64:ff9b::127.0.0.1]/admin',
+      'http://rebind.evil.test/secret'
+    ]) {
+      const res = await fetch(`${baseUrl}/api/markdown?url=${encodeURIComponent(badUrl)}`);
+      assert.equal(res.status, 403, `Expected 403 for ${badUrl}`);
+    }
 
-    const ssrf2 = await fetch(`${baseUrl}/api/markdown?url=http://169.254.169.254/latest/meta-data`);
-    assert.equal(ssrf2.status, 403);
+    // HPP array param rejected
+    const hppRes = await fetch(`${baseUrl}/api/markdown?url=https://example.com&url=https://example.org`);
+    assert.equal(hppRes.status, 400);
 
-    const ssrf3 = await fetch(`${baseUrl}/api/markdown?url=http://[::1]/admin`);
-    assert.equal(ssrf3.status, 403);
+    // Unknown /api/* returns 404 JSON instead of SPA HTML
+    const api404 = await fetch(`${baseUrl}/api/nonexistent`);
+    assert.equal(api404.status, 404);
 
-    const okRes = await fetch(`${baseUrl}/api/markdown?url=https://example.com/articles/readable`);
-    assert.equal(okRes.status, 200);
-    const body = await okRes.json();
-    assert.equal(body.title, 'Readable Test Article');
-    assert.match(body.markdown, /\*\*useful detail\*\*/);
+    // Public domain starting with hex-like label fe80.com must NOT false-positive
+    const okHexDomain = await fetch(`${baseUrl}/api/markdown?url=https://fe80.com/article`);
+    assert.equal(okHexDomain.status, 200);
   });
 });
 
-test('API key middleware enforces monthly quota and rejects invalid keys', async () => {
+test('API key middleware rejects prototype properties and enforces quota atomically', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdapi-auth-'));
   const apiKeysPath = path.join(tmpDir, 'keys.json');
+  const rawKey = 'md_' + 'a'.repeat(48);
   fs.writeFileSync(apiKeysPath, JSON.stringify({
-    md_test_key: {
+    [hashApiKey(rawKey)]: {
       plan: 'pro',
       rateLimit: 100,
       requestsLimit: 1,
@@ -70,42 +93,52 @@ test('API key middleware enforces monthly quota and rejects invalid keys', async
     status: 200,
     headers: { 'content-type': 'text/html; charset=utf-8' }
   });
+  const lookupImpl = (host, opts, cb) => cb(null, [{ address: '93.184.216.34', family: 4 }]);
 
   await withServer({
     fetchImpl,
+    lookupImpl,
     apiKeysPath,
     ordersPath: path.join(tmpDir, 'orders.json')
   }, async (baseUrl) => {
-    const bad = await fetch(`${baseUrl}/api/markdown?url=https://example.com`, {
-      headers: { 'x-api-key': 'md_wrong' }
-    });
-    assert.equal(bad.status, 403);
+    for (const protoKey of ['constructor', 'toString', 'valueOf', 'md_wrong']) {
+      const bad = await fetch(`${baseUrl}/api/markdown?url=https://example.com`, {
+        headers: { 'x-api-key': protoKey }
+      });
+      assert.equal(bad.status, 403, `Expected 403 for ${protoKey}`);
+    }
 
-    const first = await fetch(`${baseUrl}/api/markdown?url=https://example.com`, {
-      headers: { 'x-api-key': 'md_test_key' }
-    });
-    assert.equal(first.status, 200);
-
-    const second = await fetch(`${baseUrl}/api/markdown?url=https://example.com`, {
-      headers: { 'x-api-key': 'md_test_key' }
-    });
-    assert.equal(second.status, 429);
+    // Concurrent quota race check: only 1 of 2 requests should succeed
+    const [r1, r2] = await Promise.all([
+      fetch(`${baseUrl}/api/markdown?url=https://example.com`, { headers: { 'x-api-key': rawKey } }),
+      fetch(`${baseUrl}/api/markdown?url=https://example.com`, { headers: { 'x-api-key': rawKey } })
+    ]);
+    const statuses = [r1.status, r2.status].sort();
+    assert.deepEqual(statuses, [200, 429]);
   });
 });
 
-test('BTC order creation and blockchain verification issue API key once and block replay', async () => {
+test('BTC checkout enforces claimToken, exact satoshi match, block_time, and anti-replay', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdapi-btc-'));
   const apiKeysPath = path.join(tmpDir, 'keys.json');
   const ordersPath = path.join(tmpDir, 'orders.json');
   const btcAddress = '1TestBtcAddress111111111111111111';
 
+  const nowSec = Math.floor(Date.now() / 1000);
   const fetchImpl = async (url) => {
     if (String(url).includes('/txs')) {
       return new Response(JSON.stringify([
+        // Historical tx before order creation must be ignored
         {
-          txid: 'abc123txid',
-          status: { confirmed: true, block_height: 850000 },
+          txid: 'old_tx_before_order',
+          status: { confirmed: true, block_height: 840000, block_time: nowSec - 3600 },
           vout: [{ scriptpubkey_address: btcAddress, value: 15000 }]
+        },
+        // Recent exact tx for order 2 (15001 sats) must NOT be hijacked by order 1 (15000 sats)
+        {
+          txid: 'tx_15001_sats',
+          status: { confirmed: true, block_height: 850000, block_time: nowSec + 5 },
+          vout: [{ scriptpubkey_address: btcAddress, value: 15001 }]
         }
       ]), { status: 200, headers: { 'content-type': 'application/json' } });
     }
@@ -119,51 +152,71 @@ test('BTC order creation and blockchain verification issue API key once and bloc
     minConfirmations: 1,
     fetchImpl
   }, async (baseUrl) => {
-    const create1 = await fetch(`${baseUrl}/api/payment/create-order`, {
+    const o1 = await (await fetch(`${baseUrl}/api/payment/create-order`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ plan: 'pro' })
-    });
-    assert.equal(create1.status, 200);
-    const o1 = await create1.json();
+    })).json();
+
+    const o2 = await (await fetch(`${baseUrl}/api/payment/create-order`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plan: 'pro' })
+    })).json();
+
     assert.equal(o1.expectedSats, 15000);
-
-    // Concurrent pending order gets unique satoshi amount
-    const create2 = await fetch(`${baseUrl}/api/payment/create-order`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ plan: 'pro' })
-    });
-    const o2 = await create2.json();
     assert.equal(o2.expectedSats, 15001);
+    assert.ok(o1.claimToken);
 
-    // Verify order 1 activates API key
-    const check1 = await fetch(`${baseUrl}/api/payment/check-order/${o1.orderId}`);
-    assert.equal(check1.status, 200);
-    const c1 = await check1.json();
-    assert.equal(c1.status, 'paid');
-    assert.match(c1.apiKey, /^md_/);
+    // Missing or wrong claim token rejected
+    const unauth = await fetch(`${baseUrl}/api/payment/check-order/${o1.orderId}`);
+    assert.equal(unauth.status, 401);
 
-    // Verify order 2 does NOT reuse abc123txid
-    const check2 = await fetch(`${baseUrl}/api/payment/check-order/${o2.orderId}`);
-    const c2 = await check2.json();
-    assert.equal(c2.status, 'pending');
-    assert.equal(c2.apiKey, null);
+    // Order 1 (15000 sats) stays pending (does not steal old tx or 15001 tx)
+    const c1 = await (await fetch(`${baseUrl}/api/payment/check-order/${o1.orderId}`, {
+      headers: { 'x-claim-token': o1.claimToken }
+    })).json();
+    assert.equal(c1.status, 'pending');
+
+    // Order 2 (15001 sats) activates once
+    const c2 = await (await fetch(`${baseUrl}/api/payment/check-order/${o2.orderId}`, {
+      headers: { 'x-claim-token': o2.claimToken }
+    })).json();
+    assert.equal(c2.status, 'paid');
+    assert.match(c2.apiKey, /^md_[0-9a-f]{48}$/);
+
+    // Subsequent poll does not re-expose plaintext apiKey
+    const c2Again = await (await fetch(`${baseUrl}/api/payment/check-order/${o2.orderId}`, {
+      headers: { 'x-claim-token': o2.claimToken }
+    })).json();
+    assert.equal(c2Again.status, 'paid');
+    assert.equal(c2Again.apiKey, null);
+    assert.equal(c2Again.claimed, true);
   });
 });
 
-test('x402 endpoint requires 402 payment, verifies Base USDC Transfer log, and blocks replay', async () => {
+test('x402 validates decimals, chainId, Transfer log, and blocks concurrent replay', async () => {
+  assert.throws(() => toMicroUsdc('0'), /greater than 0/);
+  assert.throws(() => toMicroUsdc('-0.01'), /Invalid USDC/);
+  assert.throws(() => toMicroUsdc('0.0000001'), /Invalid USDC/);
+  assert.equal(toMicroUsdc('0.01'), 10000n);
+
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdapi-x402-'));
   const wallet = '0x1111111111111111111111111111111111111111';
   const txHash = '0x' + 'a'.repeat(64);
 
   const fetchImpl = async (url, init) => {
     if (init && init.method === 'POST') {
+      const rpcReq = JSON.parse(init.body);
+      if (rpcReq.method === 'eth_chainId') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x2105' }), { status: 200 });
+      }
       return new Response(JSON.stringify({
         jsonrpc: '2.0',
         id: 1,
         result: {
           status: '0x1',
+          blockNumber: '0x10',
           logs: [
             {
               address: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
@@ -172,7 +225,7 @@ test('x402 endpoint requires 402 payment, verifies Base USDC Transfer log, and b
                 '0x0000000000000000000000002222222222222222222222222222222222222222',
                 '0x0000000000000000000000001111111111111111111111111111111111111111'
               ],
-              data: '0x2710' // 10000 microUSDC = 0.01 USDC
+              data: '0x' + (10000).toString(16).padStart(64, '0')
             }
           ]
         }
@@ -183,9 +236,11 @@ test('x402 endpoint requires 402 payment, verifies Base USDC Transfer log, and b
       headers: { 'content-type': 'text/html; charset=utf-8' }
     });
   };
+  const lookupImpl = (host, opts, cb) => cb(null, [{ address: '93.184.216.34', family: 4 }]);
 
   await withServer({
     fetchImpl,
+    lookupImpl,
     apiKeysPath: path.join(tmpDir, 'keys.json'),
     ordersPath: path.join(tmpDir, 'orders.json'),
     x402: {
@@ -197,18 +252,12 @@ test('x402 endpoint requires 402 payment, verifies Base USDC Transfer log, and b
   }, async (baseUrl) => {
     const unpaid = await fetch(`${baseUrl}/api/x402/markdown?url=https://example.com`);
     assert.equal(unpaid.status, 402);
-    assert.equal(unpaid.headers.get('x-402-currency'), 'USDC');
 
-    const paid = await fetch(`${baseUrl}/api/x402/markdown?url=https://example.com`, {
-      headers: { 'x-pay': txHash }
-    });
-    assert.equal(paid.status, 200);
-    const body = await paid.json();
-    assert.equal(body.title, 'Readable Test Article');
-
-    const replay = await fetch(`${baseUrl}/api/x402/markdown?url=https://example.com`, {
-      headers: { 'x-pay': txHash }
-    });
-    assert.equal(replay.status, 402);
+    // Concurrent replay with same txHash: only 1 succeeds
+    const [p1, p2] = await Promise.all([
+      fetch(`${baseUrl}/api/x402/markdown?url=https://example.com`, { headers: { 'x-pay': txHash } }),
+      fetch(`${baseUrl}/api/x402/markdown?url=https://example.com`, { headers: { 'x-pay': txHash } })
+    ]);
+    assert.deepEqual([p1.status, p2.status].sort(), [200, 402]);
   });
 });

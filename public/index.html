@@ -48,7 +48,7 @@
     <nav>
       <div class="logo">MarkdownAPI</div>
       <div>
-        <a href="#docs">API & MCP</a>
+        <a href="#docs">API &amp; MCP</a>
         <a href="#pricing">Plans</a>
         <a href="https://www.agensi.io/skills/markdownapi-source-pack" target="_blank" rel="noopener">Agensi Skill</a>
         <a href="https://github.com/Myusername-isnotavailable/markdownapi" target="_blank" rel="noopener">GitHub</a>
@@ -56,12 +56,12 @@
     </nav>
 
     <div class="hero">
-      <h1>Web to Clean Markdown.<br>API, MCP & CLI.</h1>
+      <h1>Web to Clean Markdown.<br>API, MCP &amp; CLI.</h1>
       <p>Strip navigation, ads, and boilerplate from public webpages using Mozilla Readability and Turndown. Built for AI agents, MCP clients, and RAG pipelines.</p>
       <div class="cta-buttons">
         <a href="https://www.agensi.io/skills/markdownapi-starter" class="btn btn-primary" target="_blank" rel="noopener">Free Starter Skill →</a>
         <a href="https://www.agensi.io/skills/markdownapi-source-pack" class="btn btn-outline" target="_blank" rel="noopener">Source Pack ($12)</a>
-        <a href="#docs" class="btn btn-outline">API & MCP Docs</a>
+        <a href="#docs" class="btn btn-outline">API &amp; MCP Docs</a>
       </div>
       <div class="cmd-demo">
         <div class="comment"># Convert a public URL to clean markdown</div>
@@ -71,7 +71,7 @@
     </div>
 
     <section id="pricing">
-      <h2>Plans & Agent Payments</h2>
+      <h2>Plans &amp; Agent Payments</h2>
       <div class="grid">
         <div class="card pricing-card">
           <h3>Starter (Local / Free API)</h3>
@@ -91,7 +91,7 @@
             <li>100 req/min rate limit</li>
             <li>Automatic mempool/chain key activation</li>
           </ul>
-          <button class="btn btn-primary" onclick="createOrder('pro')">Pay with BTC →</button>
+          <button id="buy-pro-btn" class="btn btn-primary" type="button">Pay with BTC →</button>
         </div>
         <div class="card pricing-card">
           <h3>Source Pack (Card / Stripe)</h3>
@@ -108,7 +108,7 @@
       <div id="order-box" class="order-box">
         <h3 style="color:var(--accent2);margin-bottom:8px;">BTC Order <span id="order-id"></span></h3>
         <p id="order-instructions" style="color:var(--muted);margin-bottom:12px;"></p>
-        <button class="btn btn-outline" onclick="checkOrder()">Check Payment Status</button>
+        <button id="check-order-btn" class="btn btn-outline" type="button">Check Payment Status</button>
         <pre id="order-status" style="margin-top:12px;background:#0d1117;padding:12px;border-radius:8px;overflow-x:auto;"></pre>
       </div>
     </section>
@@ -128,43 +128,6 @@
       <p>MarkdownAPI — Open-source HTML-to-Markdown toolkit · <a href="https://github.com/Myusername-isnotavailable/markdownapi" style="color:var(--accent2)">GitHub</a></p>
     </footer>
   </div>
-  <script>
-    document.getElementById('origin-preview').textContent = window.location.origin;
-    let activeOrderId = null;
-
-    async function createOrder(plan) {
-      const box = document.getElementById('order-box');
-      const statusEl = document.getElementById('order-status');
-      box.style.display = 'block';
-      statusEl.textContent = 'Creating order...';
-      try {
-        const res = await fetch('/api/payment/create-order', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ plan })
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          statusEl.textContent = JSON.stringify(data, null, 2);
-          return;
-        }
-        activeOrderId = data.orderId;
-        document.getElementById('order-id').textContent = data.orderId;
-        document.getElementById('order-instructions').textContent = data.instructions;
-        statusEl.textContent = JSON.stringify(data, null, 2);
-      } catch (err) {
-        statusEl.textContent = 'Error: ' + err.message;
-      }
-    }
-
-    async function checkOrder() {
-      if (!activeOrderId) return;
-      const statusEl = document.getElementById('order-status');
-      statusEl.textContent = 'Checking blockchain...';
-      const res = await fetch('/api/payment/check-order/' + encodeURIComponent(activeOrderId));
-      const data = await res.json();
-      statusEl.textContent = JSON.stringify(data, null, 2);
-    }
-  </script>
+  <script src="/app.js"></script>
 </body>
 </html>
