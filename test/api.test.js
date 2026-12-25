@@ -269,6 +269,8 @@ test('htmlToMarkdown strips docs nav/breadcrumbs boilerplate while preserving ma
   <body>
     <main id="docs-content">
       <nav aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li>Workers</li></ol></nav>
+      <div class="breadcrumb"><p>BreadCrumbOnlyText</p></div>
+      <div data-docs-sidebar="true"><p>SidebarTextWithoutNavTag</p></div>
       <nav aria-labelledby="main-nav-title" data-docs-sidebar="true">
         <p><span id="main-nav-title">Main menu</span></p>
         <ul><li><a href="/kb">Knowledge base</a></li></ul>
@@ -284,8 +286,20 @@ test('htmlToMarkdown strips docs nav/breadcrumbs boilerplate while preserving ma
   const out = htmlToMarkdown('https://docs.example.test/start', docsHtml);
   assert.doesNotMatch(out.markdown, /Main menu/);
   assert.doesNotMatch(out.markdown, /Knowledge base/);
+  assert.doesNotMatch(out.markdown, /BreadCrumbOnlyText/);
+  assert.doesNotMatch(out.markdown, /SidebarTextWithoutNavTag/);
   assert.doesNotMatch(out.markdown, /Home/);
   assert.match(out.markdown, /Build serverless workflows/);
+
+  // Preservation guard: wrappers containing main content must not be stripped even with extra text outside
+  const wrappedMain = '<div role="navigation"><article><h1>Core Title</h1><p>Essential body text preserved.</p></article></div><p>Auxiliary footer paragraph with more than forty characters.</p>';
+  const preserved = stripNavigationBoilerplate(wrappedMain, 'https://docs.example.test', 40);
+  assert.match(preserved, /Essential body text preserved/);
+
+  // Pre-Readability preservation guard: .breadcrumbs wrapping main/article/h1 is kept
+  const wrappedPreHtml = `<!doctype html><html><head><title>Wrapped</title></head><body><div class="breadcrumbs"><article><h1>Core</h1><p>Important wrapped content that must survive pre-Readability pass.</p></article></div></body></html>`;
+  const wrappedOut = htmlToMarkdown('https://docs.example.test/wrapped', wrappedPreHtml);
+  assert.match(wrappedOut.markdown, /Important wrapped content/);
 
   // Fail-safe: if stripping leaves too little text, preserve original fragment
   const navOnly = '<nav>Navigation links long enough for fallback check</nav><p>Short</p>';

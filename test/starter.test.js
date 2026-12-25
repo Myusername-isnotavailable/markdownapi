@@ -78,6 +78,8 @@ test('strips nested docs navigation, sidebars, and breadcrumbs from Next.js/Docu
       <div id="main-content">
         <nav aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li>Workers</li></ol></nav>
         <div role="navigation"><p>Main menu</p><ul><li><a href="/kb">Knowledge base</a></li></ul></div>
+        <div class="breadcrumb"><p>PreReadabilityCrumb</p></div>
+        <div data-docs-sidebar="true"><p>PreReadabilitySidebar</p></div>
         <ul class="breadcrumbs"><li>Docs</li><li>Guide</li></ul>
         <article>
           <h1>Workers Docs</h1>
@@ -93,6 +95,15 @@ test('strips nested docs navigation, sidebars, and breadcrumbs from Next.js/Docu
   assert.match(result.markdown, /Deploy serverless code/);
   assert.doesNotMatch(result.markdown, /Main menu/);
   assert.doesNotMatch(result.markdown, /Knowledge base/);
+  assert.doesNotMatch(result.markdown, /PreReadabilityCrumb/);
+  assert.doesNotMatch(result.markdown, /PreReadabilitySidebar/);
   assert.doesNotMatch(result.markdown, /Home/);
   assert.doesNotMatch(result.markdown, /Guide/);
+
+  // Preservation guard + 80-char fail-safe fallback
+  const wrapped = '<nav><article><h1>Title</h1><p>Keep main wrapped article.</p></article></nav><p>Auxiliary text exceeding eighty characters so fallback would not trigger on its own.</p>';
+  assert.match(starter.stripNavigationBoilerplate(wrapped, 'https://docs.example.test', 80), /Keep main wrapped article/);
+
+  const navOnly = '<nav>Long navigation menu exceeding eighty characters to test starter fallback preservation.</nav><p>Tiny</p>';
+  assert.equal(starter.stripNavigationBoilerplate(navOnly, 'https://docs.example.test', 80), navOnly);
 });

@@ -42,18 +42,24 @@ function stripPreReadabilityBoilerplate(document) {
  */
 function stripNavigationBoilerplate(contentHtml, urlHref, minTextLength = MIN_ARTICLE_TEXT_LENGTH) {
   const fragmentDom = new JSDOM(contentHtml, { url: urlHref });
-  const { document } = fragmentDom.window;
-  const targets = document.querySelectorAll(NAV_BOILERPLATE_SELECTOR);
-  if (targets.length === 0) return contentHtml;
+  try {
+    const { document } = fragmentDom.window;
+    const targets = document.querySelectorAll(NAV_BOILERPLATE_SELECTOR);
+    if (targets.length === 0) return contentHtml;
 
-  for (const el of targets) {
-    el.remove();
+    for (const el of targets) {
+      if (!el.querySelector('article, main, h1')) {
+        el.remove();
+      }
+    }
+    const cleanedText = (document.body.textContent || '').trim();
+    if (cleanedText.length < minTextLength) {
+      return contentHtml;
+    }
+    return document.body.innerHTML;
+  } finally {
+    fragmentDom.window.close();
   }
-  const cleanedText = (document.body.textContent || '').trim();
-  if (cleanedText.length < minTextLength) {
-    return contentHtml;
-  }
-  return document.body.innerHTML;
 }
 
 const turndown = new TurndownService({
