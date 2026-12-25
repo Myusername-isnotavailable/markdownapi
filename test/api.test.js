@@ -261,3 +261,33 @@ test('x402 validates decimals, chainId, Transfer log, and blocks concurrent repl
     assert.deepEqual([p1.status, p2.status].sort(), [200, 402]);
   });
 });
+
+test('htmlToMarkdown strips docs nav/breadcrumbs boilerplate while preserving main article content', () => {
+  const { htmlToMarkdown, stripNavigationBoilerplate } = require('../src/lib/converter');
+  const docsHtml = `<!doctype html>
+  <html><head><title>Getting Started</title></head>
+  <body>
+    <main id="docs-content">
+      <nav aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li>Workers</li></ol></nav>
+      <nav aria-labelledby="main-nav-title" data-docs-sidebar="true">
+        <p><span id="main-nav-title">Main menu</span></p>
+        <ul><li><a href="/kb">Knowledge base</a></li></ul>
+      </nav>
+      <article>
+        <h1>Getting Started</h1>
+        <p>Build serverless workflows with deterministic Markdown output and clean code blocks.</p>
+        <p>Keep all core headings and guides intact after removing navigation chrome.</p>
+      </article>
+    </main>
+  </body></html>`;
+
+  const out = htmlToMarkdown('https://docs.example.test/start', docsHtml);
+  assert.doesNotMatch(out.markdown, /Main menu/);
+  assert.doesNotMatch(out.markdown, /Knowledge base/);
+  assert.doesNotMatch(out.markdown, /Home/);
+  assert.match(out.markdown, /Build serverless workflows/);
+
+  // Fail-safe: if stripping leaves too little text, preserve original fragment
+  const navOnly = '<nav>Navigation links long enough for fallback check</nav><p>Short</p>';
+  assert.equal(stripNavigationBoilerplate(navOnly, 'https://docs.example.test', 40), navOnly);
+});

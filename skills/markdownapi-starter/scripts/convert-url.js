@@ -10,6 +10,45 @@ const TurndownService = require('turndown');
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 const MIN_ARTICLE_TEXT_LENGTH = 80;
+const PRE_READABILITY_BOILERPLATE_SELECTOR = [
+  '[aria-label*="breadcrumb" i]',
+  '.breadcrumb',
+  '.breadcrumbs',
+  '[data-docs-sidebar]'
+].join(', ');
+
+const NAV_BOILERPLATE_SELECTOR = [
+  'nav',
+  '[role="navigation"]',
+  PRE_READABILITY_BOILERPLATE_SELECTOR
+].join(', ');
+
+function stripPreReadabilityBoilerplate(document) {
+  for (const el of document.querySelectorAll(PRE_READABILITY_BOILERPLATE_SELECTOR)) {
+    if (!el.querySelector('article, main, h1')) {
+      el.remove();
+    }
+  }
+}
+
+/**
+ * Strip residual docs navigation, sidebars, and breadcrumbs that Readability can leave inside main containers.
+ */
+function stripNavigationBoilerplate(contentHtml, urlHref, minTextLength = MIN_ARTICLE_TEXT_LENGTH) {
+  const fragmentDom = new JSDOM(contentHtml, { url: urlHref });
+  const { document } = fragmentDom.window;
+  const targets = document.querySelectorAll(NAV_BOILERPLATE_SELECTOR);
+  if (targets.length === 0) return contentHtml;
+
+  for (const el of targets) {
+    el.remove();
+  }
+  const cleanedText = (document.body.textContent || '').trim();
+  if (cleanedText.length < minTextLength) {
+    return contentHtml;
+  }
+  return document.body.innerHTML;
+}
 
 const turndown = new TurndownService({
   headingStyle: 'atx',
@@ -84,12 +123,14 @@ function defaultOutputPath(url, cwd = process.cwd()) {
 
 function convertHtml(url, html) {
   const dom = new JSDOM(html, { url: url.href });
+  stripPreReadabilityBoilerplate(dom.window.document);
   const article = new Readability(dom.window.document).parse();
   if (!article || !article.content || article.textContent.trim().length < MIN_ARTICLE_TEXT_LENGTH) {
     throw new Error('Could not extract readable article content from this page.');
   }
 
-  const markdown = turndown.turndown(article.content).trim();
+  const cleanedHtml = stripNavigationBoilerplate(article.content, url.href, MIN_ARTICLE_TEXT_LENGTH);
+  const markdown = turndown.turndown(cleanedHtml).trim();
   if (!markdown) {
     throw new Error('Could not produce Markdown from this page.');
   }
@@ -164,6 +205,7 @@ module.exports = {
   isPrivateIpv4,
   mappedIpv4,
   run,
+  stripNavigationBoilerplate,
   usage,
   validatePublicHttpUrl
 };

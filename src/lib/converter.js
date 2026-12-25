@@ -11,6 +11,50 @@ const TurndownService = require('turndown');
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 const MIN_ARTICLE_TEXT_LENGTH = 40;
+const PRE_READABILITY_BOILERPLATE_SELECTOR = [
+  '[aria-label*="breadcrumb" i]',
+  '.breadcrumb',
+  '.breadcrumbs',
+  '[data-docs-sidebar]'
+].join(', ');
+
+const NAV_BOILERPLATE_SELECTOR = [
+  'nav',
+  '[role="navigation"]',
+  PRE_READABILITY_BOILERPLATE_SELECTOR
+].join(', ');
+
+/**
+ * Remove known breadcrumb/sidebar containers before Readability strips class names,
+ * skipping any element that wraps main content containers.
+ */
+function stripPreReadabilityBoilerplate(document) {
+  for (const el of document.querySelectorAll(PRE_READABILITY_BOILERPLATE_SELECTOR)) {
+    if (!el.querySelector('article, main, h1')) {
+      el.remove();
+    }
+  }
+}
+
+/**
+ * Remove residual navigation/sidebar/breadcrumb boilerplate that Readability may keep inside docs containers.
+ * Falls back to the original fragment if stripping leaves less than minTextLength characters.
+ */
+function stripNavigationBoilerplate(contentHtml, urlHref, minTextLength = MIN_ARTICLE_TEXT_LENGTH) {
+  const fragmentDom = new JSDOM(contentHtml, { url: urlHref });
+  const { document } = fragmentDom.window;
+  const targets = document.querySelectorAll(NAV_BOILERPLATE_SELECTOR);
+  if (targets.length === 0) return contentHtml;
+
+  for (const el of targets) {
+    el.remove();
+  }
+  const cleanedText = (document.body.textContent || '').trim();
+  if (cleanedText.length < minTextLength) {
+    return contentHtml;
+  }
+  return document.body.innerHTML;
+}
 
 const turndown = new TurndownService({
   headingStyle: 'atx',
@@ -385,6 +429,7 @@ async function fetchPublicHtml(urlInput, options = {}) {
 
 function htmlToMarkdown(urlHref, html) {
   const dom = new JSDOM(html, { url: urlHref });
+  stripPreReadabilityBoilerplate(dom.window.document);
   const article = new Readability(dom.window.document).parse();
   if (!article || !article.content || article.textContent.trim().length < MIN_ARTICLE_TEXT_LENGTH) {
     const err = new Error('Could not extract content from this page');
@@ -392,7 +437,8 @@ function htmlToMarkdown(urlHref, html) {
     throw err;
   }
 
-  const markdown = turndown.turndown(article.content).trim();
+  const cleanedHtml = stripNavigationBoilerplate(article.content, urlHref, MIN_ARTICLE_TEXT_LENGTH);
+  const markdown = turndown.turndown(cleanedHtml).trim();
   const wordCount = markdown.split(/\s+/).filter(Boolean).length;
   return {
     url: urlHref,
@@ -415,6 +461,7 @@ module.exports = {
   isPrivateHostname,
   isPrivateIp,
   pinnedLookup,
+  stripNavigationBoilerplate,
   htmlToMarkdown,
   fetchPublicHtml,
   convertUrlToMarkdown

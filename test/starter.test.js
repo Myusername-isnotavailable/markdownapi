@@ -69,3 +69,30 @@ test('writes exactly one output file using an injected fixed HTML response', asy
   assert.match(await fs.readFile(outputPath, 'utf8'), /Readable Test Article/);
   assert.deepEqual((await fs.readdir(tempDir)).sort(), ['article.md']);
 });
+
+test('strips nested docs navigation, sidebars, and breadcrumbs from Next.js/Docusaurus HTML', () => {
+  const docsHtml = `<!doctype html>
+  <html lang="en">
+    <head><title>Workers Docs</title></head>
+    <body>
+      <div id="main-content">
+        <nav aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li>Workers</li></ol></nav>
+        <div role="navigation"><p>Main menu</p><ul><li><a href="/kb">Knowledge base</a></li></ul></div>
+        <ul class="breadcrumbs"><li>Docs</li><li>Guide</li></ul>
+        <article>
+          <h1>Workers Docs</h1>
+          <p>Deploy serverless code across the global edge network with zero configuration overhead.</p>
+          <p>This second paragraph ensures sufficient article length after stripping docs navigation chrome.</p>
+        </article>
+      </div>
+    </body>
+  </html>`;
+
+  const result = starter.convertHtml(new URL('https://docs.example.test/workers'), docsHtml);
+  assert.match(result.markdown, /# Workers Docs/);
+  assert.match(result.markdown, /Deploy serverless code/);
+  assert.doesNotMatch(result.markdown, /Main menu/);
+  assert.doesNotMatch(result.markdown, /Knowledge base/);
+  assert.doesNotMatch(result.markdown, /Home/);
+  assert.doesNotMatch(result.markdown, /Guide/);
+});
