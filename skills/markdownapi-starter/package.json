@@ -1,6 +1,6 @@
 {
   "name": "markdownapi-starter",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "private": true,
   "description": "Local one-page HTML to Markdown conversion skill.",
   "type": "commonjs",

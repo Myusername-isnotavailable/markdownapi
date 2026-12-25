@@ -1,0 +1,14 @@
+[Unit]
+Description=MarkdownAPI Health and Payment Monitor
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/apps/MarkdownAPI
+Environment=MONITOR_STATUS_URL=http://127.0.0.1:3010/api/status
+Environment=MONITOR_DATA_DIR=/opt/apps/MarkdownAPI/data
+Environment=MONITOR_TELEGRAM_ENV=/opt/secrets/opsinbox.env
+ExecStart=/usr/local/bin/node /opt/apps/MarkdownAPI/scripts/vps-monitor.js
