@@ -305,3 +305,26 @@ test('htmlToMarkdown strips docs nav/breadcrumbs boilerplate while preserving ma
   const navOnly = '<nav>Navigation links long enough for fallback check</nav><p>Short</p>';
   assert.equal(stripNavigationBoilerplate(navOnly, 'https://docs.example.test', 40), navOnly);
 });
+
+test('htmlToMarkdown preserves GFM pipe tables and nested backticks inside fenced code blocks', () => {
+  const { htmlToMarkdown } = require('../src/lib/converter');
+  const html = `<!doctype html>
+  <html><head><title>API Table Guide</title></head>
+  <body><article>
+    <h1>API Table Guide</h1>
+    <p>Detailed endpoint parameters and sample snippet for automated LLM clients.</p>
+    <table>
+      <thead><tr><th>Header</th><th>Required</th></tr></thead>
+      <tbody><tr><td><code>X-Pay</code></td><td>Yes</td></tr></tbody>
+    </table>
+    <pre><code class="language-md">\`\`\`txt
+nested
+\`\`\`</code></pre>
+  </article></body></html>`;
+
+  const out = htmlToMarkdown('https://docs.example.test/api', html);
+  assert.match(out.markdown, /\| Header \| Required \|/);
+  assert.match(out.markdown, /\| --- \| --- \|/);
+  assert.match(out.markdown, /\| `X-Pay` \| Yes \|/);
+  assert.match(out.markdown, /````\n```txt\nnested\n```\n````/);
+});

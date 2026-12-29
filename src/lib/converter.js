@@ -6,7 +6,7 @@ const https = require('node:https');
 const net = require('node:net');
 const { JSDOM } = require('jsdom');
 const { Readability } = require('@mozilla/readability');
-const TurndownService = require('turndown');
+const { createTurndownService } = require('../../skills/markdownapi-starter/scripts/convert-url');
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
@@ -62,11 +62,7 @@ function stripNavigationBoilerplate(contentHtml, urlHref, minTextLength = MIN_AR
   }
 }
 
-const turndown = new TurndownService({
-  headingStyle: 'atx',
-  codeBlockStyle: 'fenced',
-  emDelimiter: '*'
-});
+const turndown = createTurndownService();
 
 function ipv4ToInt(ip) {
   const parts = ip.split('.');

@@ -56,11 +56,63 @@ function stripNavigationBoilerplate(contentHtml, urlHref, minTextLength = MIN_AR
   }
 }
 
-const turndown = new TurndownService({
-  headingStyle: 'atx',
-  codeBlockStyle: 'fenced',
-  emDelimiter: '*'
-});
+function escapeTableCell(text) {
+  return text.replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|');
+}
+
+/**
+ * Configure Turndown with GFM pipe tables and language-preserving fenced <pre> blocks.
+ */
+function createTurndownService() {
+  const service = new TurndownService({
+    headingStyle: 'atx',
+    codeBlockStyle: 'fenced',
+    emDelimiter: '*'
+  });
+
+  service.addRule('preCodeBlock', {
+    filter: (node) => node.nodeName === 'PRE',
+    replacement: (_content, node) => {
+      const codeEl = node.querySelector('code');
+      const classHint = `${codeEl ? codeEl.className : ''} ${node.className || ''}`;
+      const langMatch = classHint.match(/(?:^|\s)(?:language|lang)-([a-z0-9_+-]+)/i);
+      const lang = langMatch ? langMatch[1] : '';
+      const raw = (codeEl ? codeEl.textContent : node.textContent) || '';
+      const code = raw.replace(/^\n+|\n+$/g, '');
+      const longestRun = (code.match(/`+/g) || []).reduce((m, s) => Math.max(m, s.length), 0);
+      const fence = '`'.repeat(Math.max(3, longestRun + 1));
+      return `\n\n${fence}${lang}\n${code}\n${fence}\n\n`;
+    }
+  });
+
+  service.addRule('gfmTable', {
+    filter: (node) => node.nodeName === 'TABLE',
+    replacement: (_content, node) => {
+      const rows = Array.from(node.querySelectorAll('tr'))
+        .filter((tr) => tr.closest('table') === node)
+        .map((tr) =>
+          Array.from(tr.children)
+            .filter((el) => el.nodeName === 'TH' || el.nodeName === 'TD')
+            .map((cell) => escapeTableCell(service.turndown(cell.innerHTML)))
+        )
+        .filter((cells) => cells.length > 0 && cells.some((c) => c.length > 0));
+
+      if (rows.length === 0) return '';
+      const colCount = rows.reduce((max, r) => Math.max(max, r.length), 0);
+      const formatRow = (cells) => {
+        const padded = Array.from({ length: colCount }, (_, i) => cells[i] || '');
+        return `| ${padded.join(' | ')} |`;
+      };
+      const separator = `| ${Array(colCount).fill('---').join(' | ')} |`;
+      const [header, ...body] = rows;
+      return `\n\n${[formatRow(header), separator, ...body.map(formatRow)].join('\n')}\n\n`;
+    }
+  });
+
+  return service;
+}
+
+const turndown = createTurndownService();
 
 function usage() {
   return [
@@ -205,6 +257,7 @@ module.exports = {
   MAX_RESPONSE_BYTES,
   MIN_ARTICLE_TEXT_LENGTH,
   convertHtml,
+  createTurndownService,
   defaultOutputPath,
   fetchHtml,
   isPrivateHostname,

@@ -107,3 +107,32 @@ test('strips nested docs navigation, sidebars, and breadcrumbs from Next.js/Docu
   const navOnly = '<nav>Long navigation menu exceeding eighty characters to test starter fallback preservation.</nav><p>Tiny</p>';
   assert.equal(starter.stripNavigationBoilerplate(navOnly, 'https://docs.example.test', 80), navOnly);
 });
+
+test('converts HTML tables into Markdown pipes and preserves fenced <pre> code blocks', () => {
+  const richDocsHtml = `<!doctype html>
+  <html lang="en">
+    <head><title>CLI Flags Reference</title></head>
+    <body>
+      <article>
+        <h1>CLI Flags Reference</h1>
+        <p>Use the flags below to control Markdown extraction and output formatting safely.</p>
+        <table>
+          <thead><tr><th>Flag</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><code>--json</code></td><td>Emit JSON | structured output</td></tr>
+            <tr><td><code>--quiet</code></td></tr>
+          </tbody>
+        </table>
+        <pre class="language-js"><span>const a = 1;</span>\n<span>console.log(a);</span></pre>
+        <p>This concluding paragraph keeps Readability confident about main article extraction.</p>
+      </article>
+    </body>
+  </html>`;
+
+  const result = starter.convertHtml(new URL('https://docs.example.test/flags'), richDocsHtml);
+  assert.match(result.markdown, /\| Flag \| Meaning \|/);
+  assert.match(result.markdown, /\| --- \| --- \|/);
+  assert.match(result.markdown, /\| `--json` \| Emit JSON \\\| structured output \|/);
+  assert.match(result.markdown, /\| `--quiet` \| {2}\|/);
+  assert.match(result.markdown, /```\nconst a = 1;\nconsole\.log\(a\);\n```/);
+});
