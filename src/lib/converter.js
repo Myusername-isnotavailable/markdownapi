@@ -6,61 +6,15 @@ const https = require('node:https');
 const net = require('node:net');
 const { JSDOM } = require('jsdom');
 const { Readability } = require('@mozilla/readability');
-const { createTurndownService } = require('../../skills/markdownapi-starter/scripts/convert-url');
+const {
+  createTurndownService,
+  prepareDocumentForReadability,
+  stripNavigationBoilerplate
+} = require('../../skills/markdownapi-starter/scripts/convert-url');
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 const MIN_ARTICLE_TEXT_LENGTH = 40;
-const PRE_READABILITY_BOILERPLATE_SELECTOR = [
-  '[aria-label*="breadcrumb" i]',
-  '.breadcrumb',
-  '.breadcrumbs',
-  '[data-docs-sidebar]'
-].join(', ');
-
-const NAV_BOILERPLATE_SELECTOR = [
-  'nav',
-  '[role="navigation"]',
-  PRE_READABILITY_BOILERPLATE_SELECTOR
-].join(', ');
-
-/**
- * Remove known breadcrumb/sidebar containers before Readability strips class names,
- * skipping any element that wraps main content containers.
- */
-function stripPreReadabilityBoilerplate(document) {
-  for (const el of document.querySelectorAll(PRE_READABILITY_BOILERPLATE_SELECTOR)) {
-    if (!el.querySelector('article, main, h1')) {
-      el.remove();
-    }
-  }
-}
-
-/**
- * Remove residual navigation/sidebar/breadcrumb boilerplate that Readability may keep inside docs containers.
- * Falls back to the original fragment if stripping leaves less than minTextLength characters.
- */
-function stripNavigationBoilerplate(contentHtml, urlHref, minTextLength = MIN_ARTICLE_TEXT_LENGTH) {
-  const fragmentDom = new JSDOM(contentHtml, { url: urlHref });
-  try {
-    const { document } = fragmentDom.window;
-    const targets = document.querySelectorAll(NAV_BOILERPLATE_SELECTOR);
-    if (targets.length === 0) return contentHtml;
-
-    for (const el of targets) {
-      if (!el.querySelector('article, main, h1')) {
-        el.remove();
-      }
-    }
-    const cleanedText = (document.body.textContent || '').trim();
-    if (cleanedText.length < minTextLength) {
-      return contentHtml;
-    }
-    return document.body.innerHTML;
-  } finally {
-    fragmentDom.window.close();
-  }
-}
 
 const turndown = createTurndownService();
 
@@ -431,8 +385,8 @@ async function fetchPublicHtml(urlInput, options = {}) {
 
 function htmlToMarkdown(urlHref, html) {
   const dom = new JSDOM(html, { url: urlHref });
-  stripPreReadabilityBoilerplate(dom.window.document);
-  const article = new Readability(dom.window.document).parse();
+  const { classesToPreserve } = prepareDocumentForReadability(dom.window.document);
+  const article = new Readability(dom.window.document, { classesToPreserve }).parse();
   if (!article || !article.content || article.textContent.trim().length < MIN_ARTICLE_TEXT_LENGTH) {
     const err = new Error('Could not extract content from this page');
     err.statusCode = 422;

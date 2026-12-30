@@ -326,5 +326,5 @@ nested
   assert.match(out.markdown, /\| Header \| Required \|/);
   assert.match(out.markdown, /\| --- \| --- \|/);
   assert.match(out.markdown, /\| `X-Pay` \| Yes \|/);
-  assert.match(out.markdown, /````\n```txt\nnested\n```\n````/);
+  assert.match(out.markdown, /````md\n```txt\nnested\n```\n````/);
 });

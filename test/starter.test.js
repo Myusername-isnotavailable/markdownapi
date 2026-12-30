@@ -134,5 +134,32 @@ test('converts HTML tables into Markdown pipes and preserves fenced <pre> code b
   assert.match(result.markdown, /\| --- \| --- \|/);
   assert.match(result.markdown, /\| `--json` \| Emit JSON \\\| structured output \|/);
   assert.match(result.markdown, /\| `--quiet` \| {2}\|/);
-  assert.match(result.markdown, /```\nconst a = 1;\nconsole\.log\(a\);\n```/);
+  assert.match(result.markdown, /```js\nconst a = 1;\nconsole\.log\(a\);\n```/);
+});
+
+test('preserves data-language hints, <pre> line divs, headerless tables, and utility header stripping', () => {
+  const html = `<!doctype html>
+  <html lang="en">
+    <head><title>API Errors</title></head>
+    <body>
+      <article>
+        <header><ul><li><a href="/docs">Docs</a></li><li><a href="/login">Sign in</a></li></ul></header>
+        <header><h1>API Errors</h1></header>
+        <p>Standard error status codes and client code blocks for automated integrations.</p>
+        <table>
+          <tbody>
+            <tr><td>200</td><td>OK</td></tr>
+            <tr><td>400</td><td>Bad Request</td></tr>
+          </tbody>
+        </table>
+        <pre data-language="python"><code><div>def check():</div><div>    return True</div></code></pre>
+      </article>
+    </body>
+  </html>`;
+
+  const result = starter.convertHtml(new URL('https://docs.example.test/errors'), html);
+  assert.doesNotMatch(result.markdown, /Sign in/);
+  assert.match(result.markdown, /# API Errors/);
+  assert.match(result.markdown, /\| {2}\| {2}\|\n\| --- \| --- \|\n\| 200 \| OK \|\n\| 400 \| Bad Request \|/);
+  assert.match(result.markdown, /```python\ndef check\(\):\n    return True\n```/);
 });

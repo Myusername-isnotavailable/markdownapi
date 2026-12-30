@@ -11,6 +11,8 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 const MIN_ARTICLE_TEXT_LENGTH = 80;
 const PRE_READABILITY_BOILERPLATE_SELECTOR = [
+  'header',
+  '[role="banner"]',
   '[aria-label*="breadcrumb" i]',
   '.breadcrumb',
   '.breadcrumbs',
@@ -25,10 +27,55 @@ const NAV_BOILERPLATE_SELECTOR = [
 
 function stripPreReadabilityBoilerplate(document) {
   for (const el of document.querySelectorAll(PRE_READABILITY_BOILERPLATE_SELECTOR)) {
-    if (!el.querySelector('article, main, h1')) {
+    if (!el.querySelector('article, main, h1, h2')) {
       el.remove();
     }
   }
+}
+
+function extractCodeLanguage(pre) {
+  const code = pre.querySelector('code');
+  const rawDataLang =
+    pre.getAttribute('data-language') ||
+    pre.getAttribute('data-nb-lang') ||
+    pre.getAttribute('data-lang') ||
+    (code && (code.getAttribute('data-language') || code.getAttribute('data-nb-lang') || code.getAttribute('data-lang'))) ||
+    '';
+  const cleanedData = rawDataLang.trim().toLowerCase();
+  if (/^[a-z0-9_+-]+$/.test(cleanedData)) return cleanedData;
+
+  const classHint = `${code ? code.className : ''} ${pre.className || ''}`;
+  const match = classHint.match(/(?:^|\s)(?:language|lang)-([a-z0-9_+-]+)/i);
+  return match ? match[1].toLowerCase() : '';
+}
+
+/**
+ * Strip nav/header boilerplate and preserve code block line breaks and language classes through Readability.
+ */
+function prepareDocumentForReadability(document) {
+  stripPreReadabilityBoilerplate(document);
+  const classesToPreserve = new Set();
+
+  for (const pre of document.querySelectorAll('pre')) {
+    for (const br of pre.querySelectorAll('br')) {
+      br.replaceWith(document.createTextNode('\n'));
+    }
+    for (const lineEl of pre.querySelectorAll('div, p, span.line')) {
+      if (lineEl.closest('pre') !== pre) continue;
+      const next = lineEl.nextSibling;
+      if (next && !(lineEl.textContent || '').endsWith('\n') && !(next.textContent || '').startsWith('\n')) {
+        lineEl.append('\n');
+      }
+    }
+    const lang = extractCodeLanguage(pre);
+    if (lang) {
+      const token = `language-${lang}`;
+      pre.classList.add(token);
+      classesToPreserve.add(token);
+    }
+  }
+
+  return { classesToPreserve: [...classesToPreserve] };
 }
 
 /**
@@ -74,7 +121,7 @@ function createTurndownService() {
     filter: (node) => node.nodeName === 'PRE',
     replacement: (_content, node) => {
       const codeEl = node.querySelector('code');
-      const classHint = `${codeEl ? codeEl.className : ''} ${node.className || ''}`;
+      const classHint = `${node.className || ''} ${codeEl ? codeEl.className : ''}`;
       const langMatch = classHint.match(/(?:^|\s)(?:language|lang)-([a-z0-9_+-]+)/i);
       const lang = langMatch ? langMatch[1] : '';
       const raw = (codeEl ? codeEl.textContent : node.textContent) || '';
@@ -88,23 +135,28 @@ function createTurndownService() {
   service.addRule('gfmTable', {
     filter: (node) => node.nodeName === 'TABLE',
     replacement: (_content, node) => {
-      const rows = Array.from(node.querySelectorAll('tr'))
+      const parsedRows = Array.from(node.querySelectorAll('tr'))
         .filter((tr) => tr.closest('table') === node)
-        .map((tr) =>
-          Array.from(tr.children)
+        .map((tr) => ({
+          isHeader:
+            tr.parentElement?.nodeName === 'THEAD' ||
+            Array.from(tr.children).some((el) => el.nodeName === 'TH'),
+          cells: Array.from(tr.children)
             .filter((el) => el.nodeName === 'TH' || el.nodeName === 'TD')
             .map((cell) => escapeTableCell(service.turndown(cell.innerHTML)))
-        )
-        .filter((cells) => cells.length > 0 && cells.some((c) => c.length > 0));
+        }))
+        .filter((row) => row.cells.length > 0 && row.cells.some((c) => c.length > 0));
 
-      if (rows.length === 0) return '';
-      const colCount = rows.reduce((max, r) => Math.max(max, r.length), 0);
+      if (parsedRows.length === 0) return '';
+      const colCount = parsedRows.reduce((max, r) => Math.max(max, r.cells.length), 0);
       const formatRow = (cells) => {
         const padded = Array.from({ length: colCount }, (_, i) => cells[i] || '');
         return `| ${padded.join(' | ')} |`;
       };
       const separator = `| ${Array(colCount).fill('---').join(' | ')} |`;
-      const [header, ...body] = rows;
+      const hasExplicitHeader = parsedRows[0].isHeader;
+      const header = hasExplicitHeader ? parsedRows[0].cells : Array(colCount).fill('');
+      const body = hasExplicitHeader ? parsedRows.slice(1).map((r) => r.cells) : parsedRows.map((r) => r.cells);
       return `\n\n${[formatRow(header), separator, ...body.map(formatRow)].join('\n')}\n\n`;
     }
   });
@@ -181,8 +233,8 @@ function defaultOutputPath(url, cwd = process.cwd()) {
 
 function convertHtml(url, html) {
   const dom = new JSDOM(html, { url: url.href });
-  stripPreReadabilityBoilerplate(dom.window.document);
-  const article = new Readability(dom.window.document).parse();
+  const { classesToPreserve } = prepareDocumentForReadability(dom.window.document);
+  const article = new Readability(dom.window.document, { classesToPreserve }).parse();
   if (!article || !article.content || article.textContent.trim().length < MIN_ARTICLE_TEXT_LENGTH) {
     throw new Error('Could not extract readable article content from this page.');
   }
@@ -263,6 +315,7 @@ module.exports = {
   isPrivateHostname,
   isPrivateIpv4,
   mappedIpv4,
+  prepareDocumentForReadability,
   run,
   stripNavigationBoilerplate,
   usage,
