@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const { readJsonStrict, writeJsonAtomic, withFileLock, withKeyLock } = require('../lib/store');
+const { readJsonStrict, writeJsonAtomic, withFileLock, withKeyLock, assertTrustedEndpointUrl } = require('../lib/store');
 
 const BASE_USDC_CONTRACT = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
 const TRANSFER_EVENT_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
@@ -67,6 +67,19 @@ async function rpcCall(rpcUrl, method, params, fetchImpl) {
   return payload ? payload.result : null;
 }
 
+function validateMinConfirmations(value, fallback = 2) {
+  if (value === undefined) {
+    if (!Number.isInteger(fallback) || fallback < 1) {
+      throw new Error('X402_MIN_CONFIRMATIONS must be an integer >= 1');
+    }
+    return fallback;
+  }
+  if (!Number.isInteger(value) || value < 1) {
+    throw new Error('x402 minConfirmations must be an integer >= 1');
+  }
+  return value;
+}
+
 async function verifyBaseUsdcTx({
   txHash,
   walletAddress,
@@ -78,19 +91,22 @@ async function verifyBaseUsdcTx({
   nowMs = Date.now(),
   fetchImpl = global.fetch
 }) {
+  const safeRpcUrl = assertTrustedEndpointUrl(rpcUrl, 'rpcUrl');
+  const requiredConfirmations = validateMinConfirmations(minConfirmations);
+
   const expectedToTopic = padTopicAddress(walletAddress);
   if (!expectedToTopic) {
     return { valid: false, reason: 'Server x402 wallet not configured' };
   }
 
   if (expectedChainId) {
-    const chainId = await rpcCall(rpcUrl, 'eth_chainId', [], fetchImpl);
+    const chainId = await rpcCall(safeRpcUrl, 'eth_chainId', [], fetchImpl);
     if (String(chainId || '').toLowerCase() !== expectedChainId.toLowerCase()) {
       return { valid: false, reason: 'RPC endpoint is not on expected Base chain' };
     }
   }
 
-  const receipt = await rpcCall(rpcUrl, 'eth_getTransactionReceipt', [txHash], fetchImpl);
+  const receipt = await rpcCall(safeRpcUrl, 'eth_getTransactionReceipt', [txHash], fetchImpl);
   if (!receipt) {
     return { valid: false, reason: 'Transaction receipt not found yet on Base' };
   }
@@ -98,15 +114,13 @@ async function verifyBaseUsdcTx({
     return { valid: false, reason: 'Transaction failed on-chain' };
   }
 
-  if (minConfirmations > 1) {
-    const latestHex = await rpcCall(rpcUrl, 'eth_blockNumber', [], fetchImpl);
-    if (typeof latestHex !== 'string' || typeof receipt.blockNumber !== 'string') {
-      return { valid: false, reason: 'Unable to confirm block depth' };
-    }
-    const confs = (BigInt(latestHex) - BigInt(receipt.blockNumber)) + 1n;
-    if (confs < BigInt(minConfirmations)) {
-      return { valid: false, reason: `Awaiting ${minConfirmations} confirmations` };
-    }
+  const latestHex = await rpcCall(safeRpcUrl, 'eth_blockNumber', [], fetchImpl);
+  if (typeof latestHex !== 'string' || typeof receipt.blockNumber !== 'string') {
+    return { valid: false, reason: 'Unable to confirm block depth' };
+  }
+  const confs = (BigInt(latestHex) - BigInt(receipt.blockNumber)) + 1n;
+  if (confs < BigInt(requiredConfirmations)) {
+    return { valid: false, reason: `Awaiting ${requiredConfirmations} confirmations` };
   }
 
   let blockTimestamp = null;
@@ -114,7 +128,7 @@ async function verifyBaseUsdcTx({
     if (typeof receipt.blockNumber !== 'string') {
       return { valid: false, reason: 'Transaction block number missing for freshness check' };
     }
-    const block = await rpcCall(rpcUrl, 'eth_getBlockByNumber', [receipt.blockNumber, false], fetchImpl);
+    const block = await rpcCall(safeRpcUrl, 'eth_getBlockByNumber', [receipt.blockNumber, false], fetchImpl);
     if (!block || typeof block.timestamp !== 'string') {
       return { valid: false, reason: 'Unable to verify payment transaction timestamp' };
     }
@@ -156,11 +170,12 @@ function createX402Middleware(options = {}) {
   const priceUsdc = String(options.priceUsdc ?? DEFAULT_PRICE_USDC);
   const minMicroUsdc = toMicroUsdc(priceUsdc);
   const receiptsPath = options.receiptsPath || DEFAULT_RECEIPTS_PATH;
-  const rpcUrl = options.rpcUrl || DEFAULT_RPC_URL;
+  const rpcUrl = assertTrustedEndpointUrl(options.rpcUrl || DEFAULT_RPC_URL, 'rpcUrl');
   const expectedChainId = options.expectedChainId === undefined ? BASE_MAINNET_CHAIN_ID : options.expectedChainId;
-  const minConfirmations = Number.isInteger(options.minConfirmations)
-    ? options.minConfirmations
-    : (Number.isInteger(DEFAULT_MIN_CONFIRMATIONS) && DEFAULT_MIN_CONFIRMATIONS >= 1 ? DEFAULT_MIN_CONFIRMATIONS : 2);
+  if (expectedChainId !== null && (typeof expectedChainId !== 'string' || !/^0x[0-9a-f]+$/i.test(expectedChainId))) {
+    throw new Error('x402 expectedChainId must be a hex chain ID (e.g. 0x2105)');
+  }
+  const minConfirmations = validateMinConfirmations(options.minConfirmations, DEFAULT_MIN_CONFIRMATIONS);
   const maxTxAgeSec = Number.isInteger(options.maxTxAgeSec) && options.maxTxAgeSec >= 0
     ? options.maxTxAgeSec
     : (Number.isInteger(DEFAULT_MAX_TX_AGE_SEC) && DEFAULT_MAX_TX_AGE_SEC >= 0 ? DEFAULT_MAX_TX_AGE_SEC : 3600);

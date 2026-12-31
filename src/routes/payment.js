@@ -3,7 +3,7 @@
 const express = require('express');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { readJsonStrict, writeJsonAtomic, withFileLock, withKeyLock } = require('../lib/store');
+const { readJsonStrict, writeJsonAtomic, withFileLock, withKeyLock, assertTrustedEndpointUrl } = require('../lib/store');
 const { hashApiKey } = require('../middleware/auth');
 
 const DEFAULT_BTC_ADDRESS = (process.env.BTC_ADDRESS || '').trim();
@@ -48,9 +48,14 @@ async function findMatchingBtcTx({
   usedTxIds,
   apiBase = DEFAULT_BTC_API_BASE,
   minConfirmations = DEFAULT_MIN_CONFIRMATIONS,
+  nowMs = Date.now(),
   fetchImpl = global.fetch
 }) {
-  const res = await fetchImpl(`${apiBase}/address/${encodeURIComponent(address)}/txs`, {
+  const safeApiBase = assertTrustedEndpointUrl(apiBase, 'btcApiBase');
+  if (!Number.isInteger(minConfirmations) || minConfirmations < 1) {
+    throw new Error('BTC minConfirmations must be an integer >= 1');
+  }
+  const res = await fetchImpl(`${safeApiBase}/address/${encodeURIComponent(address)}/txs`, {
     signal: AbortSignal.timeout(10_000),
     headers: { 'User-Agent': 'MarkdownAPI/1.1' }
   });
@@ -64,7 +69,7 @@ async function findMatchingBtcTx({
 
   let tipHeight = null;
   if (minConfirmations > 1) {
-    const tipRes = await fetchImpl(`${apiBase}/blocks/tip/height`, {
+    const tipRes = await fetchImpl(`${safeApiBase}/blocks/tip/height`, {
       signal: AbortSignal.timeout(10_000)
     });
     if (!tipRes.ok) {
@@ -88,9 +93,14 @@ async function findMatchingBtcTx({
       if (confs < minConfirmations) continue;
     }
 
-    // Reject historical transactions mined before the order was created (allow 2m clock skew)
-    if (orderCreatedAt && tx.status && Number.isFinite(tx.status.block_time)) {
-      if ((tx.status.block_time * 1000) < (orderCreatedAt - 120_000)) {
+    // Require valid block_time on confirmed transactions so historical txs without block_time cannot slip through
+    if (orderCreatedAt) {
+      const blockTime = tx.status && tx.status.block_time;
+      if (!Number.isFinite(blockTime) || blockTime <= 0) {
+        continue;
+      }
+      const blockTimeMs = blockTime * 1000;
+      if (blockTimeMs < (orderCreatedAt - 120_000) || blockTimeMs > (nowMs + 300_000)) {
         continue;
       }
     }
@@ -113,10 +123,13 @@ function createPaymentRouter(options = {}) {
   const btcAddress = (options.btcAddress ?? DEFAULT_BTC_ADDRESS).trim();
   const apiKeysPath = options.apiKeysPath || DEFAULT_API_KEYS_PATH;
   const ordersPath = options.ordersPath || DEFAULT_ORDERS_PATH;
-  const btcApiBase = options.btcApiBase || DEFAULT_BTC_API_BASE;
-  const minConfirmations = Number.isInteger(options.minConfirmations) && options.minConfirmations >= 1
+  const btcApiBase = assertTrustedEndpointUrl(options.btcApiBase || DEFAULT_BTC_API_BASE, 'btcApiBase');
+  const minConfirmations = options.minConfirmations !== undefined
     ? options.minConfirmations
     : DEFAULT_MIN_CONFIRMATIONS;
+  if (!Number.isInteger(minConfirmations) || minConfirmations < 1) {
+    throw new Error('BTC minConfirmations must be an integer >= 1');
+  }
   const fetchImpl = options.fetchImpl || global.fetch;
 
   router.post('/create-order', async (req, res) => {

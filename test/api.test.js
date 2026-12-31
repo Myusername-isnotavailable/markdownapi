@@ -459,3 +459,101 @@ test('htmlToMarkdown preserves nested Next.js/Tailwind Shiki code blocks through
   const out = htmlToMarkdown('https://nextjs.org/docs/install', html);
   assert.match(out.markdown, /```\npnpm create next-app@latest\npnpm dev\n```/);
 });
+
+test('enforces x402/BTC endpoint validation, minConfirmations >= 1, missing BTC block_time rejection, and cross-process file lock cleanup', async () => {
+  const { withFileLock, assertTrustedEndpointUrl } = require('../src/lib/store');
+  const { createX402Middleware, verifyBaseUsdcTx } = require('../src/middleware/x402');
+  const { createPaymentRouter, findMatchingBtcTx } = require('../src/routes/payment');
+
+  assert.throws(() => assertTrustedEndpointUrl('http://evil.example/rpc', 'rpcUrl'), /Unsafe rpcUrl protocol/);
+  assert.equal(assertTrustedEndpointUrl('http://127.0.0.1:8545/', 'rpcUrl'), 'http://127.0.0.1:8545');
+  assert.throws(() => createX402Middleware({ walletAddress: '0x1111111111111111111111111111111111111111', minConfirmations: 0 }), /integer >= 1/);
+  assert.throws(() => createX402Middleware({ walletAddress: '0x1111111111111111111111111111111111111111', rpcUrl: 'http://insecure.test' }), /Unsafe rpcUrl protocol/);
+  assert.throws(() => createPaymentRouter({ btcAddress: '1Test', minConfirmations: 0 }), /integer >= 1/);
+  assert.throws(() => createPaymentRouter({ btcAddress: '1Test', btcApiBase: 'ftp://bad.test' }), /Unsafe btcApiBase protocol/);
+
+  // x402 minConfirmations: 1 still requires blockNumber depth check
+  const noBlockResult = await verifyBaseUsdcTx({
+    txHash: '0x' + 'd'.repeat(64),
+    walletAddress: '0x1111111111111111111111111111111111111111',
+    minMicroUsdc: 10000n,
+    minConfirmations: 1,
+    maxTxAgeSec: 0,
+    fetchImpl: async (_url, init) => {
+      const m = JSON.parse(init.body).method;
+      if (m === 'eth_chainId') return new Response(JSON.stringify({ result: '0x2105' }), { status: 200 });
+      if (m === 'eth_getTransactionReceipt') return new Response(JSON.stringify({ result: { status: '0x1', logs: [] } }), { status: 200 });
+      if (m === 'eth_blockNumber') return new Response(JSON.stringify({ result: '0x10' }), { status: 200 });
+      return new Response(JSON.stringify({ result: null }), { status: 200 });
+    }
+  });
+  assert.equal(noBlockResult.valid, false);
+  assert.match(noBlockResult.reason, /block depth/i);
+
+  // Confirmed BTC tx missing block_time or with far-future block_time must be rejected
+  const btcAddr = '1TestBtcAddress333333333333333333';
+  const nowMs = Date.now();
+  const missingTimeMatch = await findMatchingBtcTx({
+    address: btcAddr,
+    expectedSats: 15000,
+    orderCreatedAt: nowMs - 10_000,
+    usedTxIds: {},
+    minConfirmations: 1,
+    nowMs,
+    fetchImpl: async () => new Response(JSON.stringify([
+      {
+        txid: 'tx_no_block_time',
+        status: { confirmed: true, block_height: 850000 },
+        vout: [{ scriptpubkey_address: btcAddr, value: 15000 }]
+      },
+      {
+        txid: 'tx_future_block_time',
+        status: { confirmed: true, block_height: 850001, block_time: Math.floor(nowMs / 1000) + 3600 },
+        vout: [{ scriptpubkey_address: btcAddr, value: 15000 }]
+      }
+    ]), { status: 200 })
+  });
+  assert.equal(missingTimeMatch, null);
+
+  // Stale lock recovery & clean lock release
+  const lockTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mdapi-lock-'));
+  const targetFile = path.join(lockTmp, 'state.json');
+  const staleLock = `${targetFile}.lock`;
+  fs.writeFileSync(staleLock, '999999:0', 'utf8');
+  const past = new Date(Date.now() - 60_000);
+  fs.utimesSync(staleLock, past, past);
+  const val = await withFileLock(targetFile, () => 'acquired');
+  assert.equal(val, 'acquired');
+  assert.equal(fs.existsSync(staleLock), false);
+
+  // Ownership check: releasing an expired lock must NOT delete another owner's newly acquired lock
+  const { acquireProcessFileLock } = require('../src/lib/store');
+  const releaseFirst = await acquireProcessFileLock(targetFile);
+  fs.writeFileSync(staleLock, '99999:other-owner-token', 'utf8');
+  releaseFirst();
+  assert.equal(fs.existsSync(staleLock), true);
+  assert.equal(fs.readFileSync(staleLock, 'utf8'), '99999:other-owner-token');
+  fs.unlinkSync(staleLock);
+
+  // Real cross-process contention: two separate Node child processes incrementing shared JSON under withFileLock
+  const { spawn } = require('node:child_process');
+  const counterFile = path.join(lockTmp, 'counter.json');
+  fs.writeFileSync(counterFile, JSON.stringify({ count: 0 }), 'utf8');
+  const workerScript = `
+    const { withFileLock, readJsonStrict, writeJsonAtomic } = require(${JSON.stringify(path.resolve(__dirname, '../src/lib/store.js'))});
+    (async () => {
+      for (let i = 0; i < 10; i++) {
+        await withFileLock(${JSON.stringify(counterFile)}, () => {
+          const data = readJsonStrict(${JSON.stringify(counterFile)}, () => ({ count: 0 }));
+          data.count += 1;
+          writeJsonAtomic(${JSON.stringify(counterFile)}, data);
+        });
+      }
+    })();
+  `;
+  await Promise.all([0, 1].map(() => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', workerScript], { stdio: 'inherit' });
+    child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`Worker exited ${code}`))));
+  })));
+  assert.equal(JSON.parse(fs.readFileSync(counterFile, 'utf8')).count, 20);
+});

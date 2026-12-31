@@ -7,6 +7,7 @@ const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { JSDOM } = require('jsdom');
 const { Readability } = require('@mozilla/readability');
 const TurndownService = require('turndown');
@@ -75,6 +76,32 @@ function extractCodeLanguage(pre) {
   return ariaMatch ? ariaMatch[1].toLowerCase() : '';
 }
 
+function isUnsafeUrl(rawValue) {
+  if (typeof rawValue !== 'string') return false;
+  const normalized = rawValue.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+  return (
+    normalized.startsWith('javascript:') ||
+    normalized.startsWith('vbscript:') ||
+    normalized.startsWith('data:text/html') ||
+    normalized.startsWith('data:image/svg+xml')
+  );
+}
+
+function isCodeToolbarChrome(el) {
+  if (!el || el.nodeType !== 1) return false;
+  const tag = el.tagName;
+  if (tag === 'BUTTON' || tag === 'SVG' || el.getAttribute('role') === 'button' || el.getAttribute('aria-hidden') === 'true') {
+    return true;
+  }
+  if (el.querySelector('pre, a[href], p, h1, h2, h3, h4, h5, h6, table, ul, ol, blockquote, article, main')) {
+    return false;
+  }
+  if (el.matches('[data-testid*="copy" i], [aria-label*="copy" i], [class*="copy" i]')) {
+    return true;
+  }
+  return tag === 'DIV' && (el.textContent || '').trim() === '' && Boolean(el.querySelector('button, svg, [role="button"], [aria-hidden="true"]'));
+}
+
 function unwrapCodeWrapperDivs(pre) {
   if (pre.closest('nav, [role="navigation"], header, [role="banner"], footer')) return;
   let cur = pre;
@@ -85,25 +112,36 @@ function unwrapCodeWrapperDivs(pre) {
   ) {
     const parentDiv = cur.parentElement;
     const clone = parentDiv.cloneNode(true);
-    for (const el of clone.querySelectorAll('pre, button')) el.remove();
+    for (const el of clone.querySelectorAll('pre, button, [role="button"], svg, [aria-hidden="true"]')) el.remove();
     const nonPreUiText = (clone.textContent || '').trim();
     if (nonPreUiText.length > 200) break;
 
-    const innerPres = [...parentDiv.querySelectorAll('pre')];
-    if (innerPres.length > 1) {
-      parentDiv.replaceWith(...innerPres);
-      cur = innerPres[0];
-    } else {
-      parentDiv.replaceWith(cur);
+    for (const child of [...parentDiv.children]) {
+      if (isCodeToolbarChrome(child)) child.remove();
     }
+    const keptNodes = [...parentDiv.childNodes].filter((node) => (
+      node.nodeType !== 3 || (node.textContent || '').trim().length > 0
+    ));
+    if (keptNodes.length === 0) break;
+    parentDiv.replaceWith(...keptNodes);
   }
 }
 
 /**
- * Strip nav/header boilerplate, tooltip link noise, and preserve code block formatting through Readability.
+ * Strip nav/header boilerplate, unsafe link/image URLs, tooltip link noise, and preserve code block formatting through Readability.
  */
 function prepareDocumentForReadability(document) {
   stripPreReadabilityBoilerplate(document);
+  for (const link of document.querySelectorAll('a[href]')) {
+    if (isUnsafeUrl(link.getAttribute('href'))) {
+      link.removeAttribute('href');
+    }
+  }
+  for (const img of document.querySelectorAll('img[src]')) {
+    if (isUnsafeUrl(img.getAttribute('src'))) {
+      img.removeAttribute('src');
+    }
+  }
   for (const link of document.querySelectorAll('a[title]')) {
     if (shouldStripLinkTitle(link)) {
       link.removeAttribute('title');
@@ -447,6 +485,86 @@ function pinnedLookup(lookupImpl = dns.lookup) {
   };
 }
 
+function readHttpResponseWithLimit(res, maxBytes = MAX_RESPONSE_BYTES) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      fn(val);
+    };
+
+    const encoding = String((res.headers && res.headers['content-encoding']) || '').trim().toLowerCase();
+    let decoder = null;
+    if (encoding && encoding !== 'identity') {
+      if (encoding === 'gzip' || encoding === 'x-gzip') {
+        decoder = zlib.createGunzip();
+      } else if (encoding === 'deflate') {
+        decoder = zlib.createInflate();
+      } else if (encoding === 'br' && typeof zlib.createBrotliDecompress === 'function') {
+        decoder = zlib.createBrotliDecompress();
+      } else {
+        if (typeof res.resume === 'function') res.resume();
+        const err = new Error(`Unsupported Content-Encoding: ${encoding}`);
+        err.statusCode = 415;
+        return done(reject, err);
+      }
+    }
+
+    const contentLength = Number(res.headers && res.headers['content-length']);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      if (typeof res.destroy === 'function') res.destroy();
+      const err = new Error('HTML page exceeds 10 MB limit');
+      err.statusCode = 413;
+      return done(reject, err);
+    }
+
+    const rawChunks = [];
+    let rawTotal = 0;
+    let decodedTotal = 0;
+    const targetStream = decoder || res;
+
+    res.on('data', (chunk) => {
+      rawTotal += chunk.length;
+      if (rawTotal > maxBytes) {
+        if (typeof res.destroy === 'function') res.destroy();
+        if (decoder) decoder.destroy();
+        const err = new Error('HTML page exceeds 10 MB limit');
+        err.statusCode = 413;
+        return done(reject, err);
+      }
+    });
+
+    targetStream.on('data', (chunk) => {
+      decodedTotal += chunk.length;
+      if (decodedTotal > maxBytes) {
+        if (typeof res.destroy === 'function') res.destroy();
+        if (decoder) decoder.destroy();
+        const err = new Error('HTML page exceeds 10 MB limit');
+        err.statusCode = 413;
+        return done(reject, err);
+      }
+      rawChunks.push(chunk);
+    });
+    targetStream.on('end', () => {
+      done(resolve, Buffer.concat(rawChunks).toString('utf8'));
+    });
+    targetStream.on('error', (err) => {
+      if (typeof res.destroy === 'function') res.destroy();
+      if (!err.statusCode) err.statusCode = 502;
+      done(reject, err);
+    });
+    res.on('error', (err) => {
+      if (decoder) decoder.destroy();
+      if (!err.statusCode) err.statusCode = 502;
+      done(reject, err);
+    });
+    if (decoder) {
+      res.pipe(decoder);
+    }
+  });
+}
+
 function fetchViaPinnedHttp(url, lookupImpl, userAgent = 'MarkdownAPI-Starter/1.0.4') {
   return new Promise((resolve, reject) => {
     const client = url.protocol === 'https:' ? https : http;
@@ -463,7 +581,8 @@ function fetchViaPinnedHttp(url, lookupImpl, userAgent = 'MarkdownAPI-Starter/1.
       lookup: pinnedLookup(lookupImpl),
       headers: {
         'User-Agent': userAgent,
-        Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8'
+        Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+        'Accept-Encoding': 'identity'
       }
     }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400) {
@@ -485,33 +604,10 @@ function fetchViaPinnedHttp(url, lookupImpl, userAgent = 'MarkdownAPI-Starter/1.
         err.statusCode = 400;
         return done(reject, err);
       }
-      const contentLength = Number(res.headers['content-length']);
-      if (Number.isFinite(contentLength) && contentLength > MAX_RESPONSE_BYTES) {
-        res.destroy();
-        const err = new Error('HTML page exceeds 10 MB limit');
-        err.statusCode = 413;
-        return done(reject, err);
-      }
-
-      const chunks = [];
-      let total = 0;
-      res.on('data', (chunk) => {
-        total += chunk.length;
-        if (total > MAX_RESPONSE_BYTES) {
-          res.destroy();
-          const err = new Error('HTML page exceeds 10 MB limit');
-          err.statusCode = 413;
-          return done(reject, err);
-        }
-        chunks.push(chunk);
-      });
-      res.on('end', () => {
-        done(resolve, { url: url.href, html: Buffer.concat(chunks).toString('utf8') });
-      });
-      res.on('error', (err) => {
-        if (!err.statusCode) err.statusCode = 502;
-        done(reject, err);
-      });
+      readHttpResponseWithLimit(res, MAX_RESPONSE_BYTES).then(
+        (html) => done(resolve, { url: url.href, html }),
+        (err) => done(reject, err)
+      );
     });
 
     req.on('timeout', () => {
@@ -537,6 +633,11 @@ async function fetchPublicHtml(urlInput, options = {}) {
 
   if (!fetchImpl) {
     return fetchViaPinnedHttp(url, lookupImpl, userAgent);
+  }
+  if (process.env.NODE_ENV === 'production') {
+    const err = new Error('Custom fetchImpl is disallowed in production because it cannot enforce socket-level IP pinning.');
+    err.statusCode = 500;
+    throw err;
   }
 
   // Always enforce DNS IP validation before calling an injected fetch implementation.
@@ -602,20 +703,24 @@ function defaultOutputPath(url, cwd = process.cwd()) {
 
 function convertHtml(url, html) {
   const dom = new JSDOM(html, { url: url.href });
-  const { classesToPreserve } = prepareDocumentForReadability(dom.window.document);
-  const article = new Readability(dom.window.document, { classesToPreserve }).parse();
-  if (!article || !article.content || article.textContent.trim().length < MIN_ARTICLE_TEXT_LENGTH) {
-    throw new Error('Could not extract readable article content from this page.');
-  }
+  try {
+    const { classesToPreserve } = prepareDocumentForReadability(dom.window.document);
+    const article = new Readability(dom.window.document, { classesToPreserve }).parse();
+    if (!article || !article.content || article.textContent.trim().length < MIN_ARTICLE_TEXT_LENGTH) {
+      throw new Error('Could not extract readable article content from this page.');
+    }
 
-  const cleanedHtml = stripNavigationBoilerplate(article.content, url.href, MIN_ARTICLE_TEXT_LENGTH);
-  const markdown = turndown.turndown(cleanedHtml).trim();
-  if (!markdown) {
-    throw new Error('Could not produce Markdown from this page.');
+    const cleanedHtml = stripNavigationBoilerplate(article.content, url.href, MIN_ARTICLE_TEXT_LENGTH);
+    const markdown = turndown.turndown(cleanedHtml).trim();
+    if (!markdown) {
+      throw new Error('Could not produce Markdown from this page.');
+    }
+    const title = String(article.title || '').replace(/[\r\n]+/g, ' ').trim();
+    const titledMarkdown = title ? `# ${title}\n\n${markdown}` : markdown;
+    return { title, markdown: `${titledMarkdown}\n` };
+  } finally {
+    dom.window.close();
   }
-  const title = article.title || '';
-  const titledMarkdown = title ? `# ${title}\n\n${markdown}` : markdown;
-  return { title, markdown: `${titledMarkdown}\n` };
 }
 
 async function run(argv = process.argv.slice(2), options = {}) {
@@ -652,6 +757,7 @@ module.exports = {
   defaultOutputPath,
   fetchHtml,
   fetchPublicHtml,
+  readHttpResponseWithLimit,
   isPrivateHostname,
   isPrivateIp,
   isPrivateIpv4,

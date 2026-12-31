@@ -244,3 +244,52 @@ test('unwraps nested Shiki/Tailwind code wrappers and strips line-number gutters
   assert.match(result.markdown, /```sql\ncreate policy "read own"\non todos for select using \(true\);\n```/);
   assert.doesNotMatch(result.markdown, /^1$/m);
 });
+
+test('unwrapCodeWrapperDivs retains non-UI siblings and sanitizes unsafe link/image URLs', async () => {
+  const html = `<!doctype html>
+  <html lang="en">
+    <head><title>Security And Siblings</title></head>
+    <body>
+      <article>
+        <h1>Security And Siblings</h1>
+        <p>Always verify <a href="javascript:alert(1)">click here</a> and <img src="data:image/svg+xml,<svg/>" alt="bad"> alongside <a href="https://example.test/ok">safe docs</a>.</p>
+        <div class="code-box relative">
+          <button type="button">Copy</button>
+          <pre><code class="language-bash">echo "ok"</code></pre>
+          <span>Important explanation after snippet</span>
+        </div>
+        <p>Additional documentation paragraph keeping extraction comfortably above the minimum length threshold.</p>
+      </article>
+    </body>
+  </html>`;
+
+  const result = starter.convertHtml(new URL('https://example.test/guide'), html);
+  assert.match(result.markdown, /```bash\necho "ok"\n```/);
+  assert.match(result.markdown, /Important explanation after snippet/);
+  assert.doesNotMatch(result.markdown, /javascript:/i);
+  assert.doesNotMatch(result.markdown, /data:image\/svg\+xml/i);
+  assert.match(result.markdown, /\[safe docs\]\(https:\/\/example\.test\/ok\)/);
+
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    await assert.rejects(
+      () => starter.fetchPublicHtml('https://example.com', { fetchImpl: async () => new Response('ok') }),
+      /Custom fetchImpl is disallowed in production/
+    );
+  } finally {
+    if (prevEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevEnv;
+  }
+
+  // Gzip decompression bomb test: tiny compressed stream expanding past MAX_RESPONSE_BYTES must fail 413
+  const zlib = require('node:zlib');
+  const { PassThrough } = require('node:stream');
+  const hugePayload = zlib.gzipSync(Buffer.alloc(starter.MAX_RESPONSE_BYTES + 8192, 'a'));
+  assert.ok(hugePayload.length < 100_000, 'Compressed fixture should stay tiny');
+  const fakeRes = new PassThrough();
+  fakeRes.headers = { 'content-encoding': 'gzip', 'content-type': 'text/html' };
+  const readPromise = starter.readHttpResponseWithLimit(fakeRes, starter.MAX_RESPONSE_BYTES);
+  fakeRes.end(hugePayload);
+  await assert.rejects(() => readPromise, /exceeds 10 MB limit/);
+});

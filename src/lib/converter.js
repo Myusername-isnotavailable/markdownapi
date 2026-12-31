@@ -28,26 +28,31 @@ async function fetchPublicHtml(urlInput, options = {}) {
 
 function htmlToMarkdown(urlHref, html) {
   const dom = new JSDOM(html, { url: urlHref });
-  const { classesToPreserve } = prepareDocumentForReadability(dom.window.document);
-  const article = new Readability(dom.window.document, { classesToPreserve }).parse();
-  if (!article || !article.content || article.textContent.trim().length < MIN_ARTICLE_TEXT_LENGTH) {
-    const err = new Error('Could not extract content from this page');
-    err.statusCode = 422;
-    throw err;
-  }
+  try {
+    const { classesToPreserve } = prepareDocumentForReadability(dom.window.document);
+    const article = new Readability(dom.window.document, { classesToPreserve }).parse();
+    if (!article || !article.content || article.textContent.trim().length < MIN_ARTICLE_TEXT_LENGTH) {
+      const err = new Error('Could not extract content from this page');
+      err.statusCode = 422;
+      throw err;
+    }
 
-  const cleanedHtml = stripNavigationBoilerplate(article.content, urlHref, MIN_ARTICLE_TEXT_LENGTH);
-  const markdown = turndown.turndown(cleanedHtml).trim();
-  const wordCount = markdown.split(/\s+/).filter(Boolean).length;
-  return {
-    url: urlHref,
-    title: article.title || '',
-    excerpt: article.excerpt || '',
-    wordCount,
-    markdown,
-    contentLength: markdown.length,
-    fetchedAt: new Date().toISOString()
-  };
+    const cleanedHtml = stripNavigationBoilerplate(article.content, urlHref, MIN_ARTICLE_TEXT_LENGTH);
+    const markdown = turndown.turndown(cleanedHtml).trim();
+    const wordCount = markdown.split(/\s+/).filter(Boolean).length;
+    const title = String(article.title || '').replace(/[\r\n]+/g, ' ').trim();
+    return {
+      url: urlHref,
+      title,
+      excerpt: article.excerpt || '',
+      wordCount,
+      markdown,
+      contentLength: markdown.length,
+      fetchedAt: new Date().toISOString()
+    };
+  } finally {
+    dom.window.close();
+  }
 }
 
 async function convertUrlToMarkdown(urlInput, options = {}) {
