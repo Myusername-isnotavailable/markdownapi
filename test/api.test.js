@@ -328,3 +328,18 @@ nested
   assert.match(out.markdown, /\| `X-Pay` \| Yes \|/);
   assert.match(out.markdown, /````md\n```txt\nnested\n```\n````/);
 });
+
+test('htmlToMarkdown strips glossary tooltip titles from inline links', () => {
+  const { htmlToMarkdown } = require('../src/lib/converter');
+  const html = `<!doctype html>
+  <html><head><title>Link Tooltips</title></head>
+  <body><article>
+    <h1>Link Tooltips</h1>
+    <p>Read the <a href="https://example.test/pod" title="Verbose glossary tooltip noise for RAG chunks">Pod</a> documentation carefully before deploying workloads to a Kubernetes cluster.</p>
+    <p>Each pod encapsulates one or more tightly coupled containers along with shared storage resources, a unique cluster IP address, and runtime configuration.</p>
+  </article></body></html>`;
+
+  const out = htmlToMarkdown('https://docs.example.test/pods', html);
+  assert.match(out.markdown, /\[Pod\]\(https:\/\/example\.test\/pod\)/);
+  assert.doesNotMatch(out.markdown, /Verbose glossary tooltip noise/);
+});

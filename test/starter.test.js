@@ -163,3 +163,21 @@ test('preserves data-language hints, <pre> line divs, headerless tables, and uti
   assert.match(result.markdown, /\| {2}\| {2}\|\n\| --- \| --- \|\n\| 200 \| OK \|\n\| 400 \| Bad Request \|/);
   assert.match(result.markdown, /```python\ndef check\(\):\n    return True\n```/);
 });
+
+test('strips redundant tooltip title attributes from links for cleaner RAG output', () => {
+  const html = `<!doctype html>
+  <html lang="en">
+    <head><title>Pods Docs</title></head>
+    <body>
+      <article>
+        <h1>Pods</h1>
+        <p>A Pod manages one or more <a href="https://kubernetes.io/docs/concepts/containers/" title="A lightweight and portable executable image that contains software and all of its dependencies.">containers</a> in a shared context.</p>
+        <p>Additional paragraph text to keep extraction comfortably above the minimum readability threshold.</p>
+      </article>
+    </body>
+  </html>`;
+
+  const result = starter.convertHtml(new URL('https://kubernetes.io/docs/concepts/workloads/pods/'), html);
+  assert.match(result.markdown, /\[containers\]\(https:\/\/kubernetes\.io\/docs\/concepts\/containers\/\)/);
+  assert.doesNotMatch(result.markdown, /lightweight and portable executable image/);
+});

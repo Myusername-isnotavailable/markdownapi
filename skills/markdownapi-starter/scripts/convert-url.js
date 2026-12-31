@@ -54,6 +54,9 @@ function extractCodeLanguage(pre) {
  */
 function prepareDocumentForReadability(document) {
   stripPreReadabilityBoilerplate(document);
+  for (const link of document.querySelectorAll('a[title]')) {
+    link.removeAttribute('title');
+  }
   const classesToPreserve = new Set();
 
   for (const pre of document.querySelectorAll('pre')) {
