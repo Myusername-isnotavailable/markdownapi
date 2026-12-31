@@ -9,7 +9,7 @@ const skillRoot = path.join(__dirname, '..', 'skills', 'markdownapi-starter');
 
 test('portable Starter skill declares exactly the runtime dependencies its CLI imports', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(skillRoot, 'package.json'), 'utf8'));
-  assert.equal(manifest.engines.node, '>=18');
+  assert.equal(manifest.engines.node, '>=20');
   assert.deepEqual(Object.keys(manifest.dependencies).sort(), [
     '@mozilla/readability',
     'jsdom',

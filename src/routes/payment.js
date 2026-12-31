@@ -260,13 +260,18 @@ function createPaymentRouter(options = {}) {
           if (!liveOrder || liveOrder.status !== 'pending') {
             return { alreadyProcessed: true, status: liveOrder ? liveOrder.status : 'unknown' };
           }
+          const now = Date.now();
+          if (liveOrder.expiresAt && now > liveOrder.expiresAt) {
+            liveOrder.status = 'expired';
+            writeJsonAtomic(ordersPath, state);
+            return { expired: true, plan: liveOrder.plan };
+          }
           if (Object.hasOwn(state.usedTxIds, match.txid)) {
             return { txAlreadyUsed: true };
           }
 
           const planSpec = PLANS[liveOrder.plan] || PLANS.pro;
           const apiKey = generateApiKey();
-          const now = Date.now();
 
           await withFileLock(apiKeysPath, () => {
             const keys = readJsonStrict(apiKeysPath, () => ({}));
@@ -293,6 +298,9 @@ function createPaymentRouter(options = {}) {
           return { apiKey, plan: liveOrder.plan, txid: match.txid };
         });
 
+        if (activation.expired) {
+          return res.json({ status: 'expired', apiKey: null, plan: activation.plan });
+        }
         if (activation.txAlreadyUsed) {
           return res.json({ status: 'pending', apiKey: null, plan: order.plan });
         }

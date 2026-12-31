@@ -204,6 +204,19 @@ test('x402 validates decimals, chainId, Transfer log, and blocks concurrent repl
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdapi-x402-'));
   const wallet = '0x1111111111111111111111111111111111111111';
   const txHash = '0x' + 'a'.repeat(64);
+  const staleTxHash = '0x' + 'b'.repeat(64);
+  const lowConfTxHash = '0x' + 'c'.repeat(64);
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const validTransferLog = {
+    address: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
+    topics: [
+      '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
+      '0x0000000000000000000000002222222222222222222222222222222222222222',
+      '0x0000000000000000000000001111111111111111111111111111111111111111'
+    ],
+    data: '0x' + (10000).toString(16).padStart(64, '0')
+  };
 
   const fetchImpl = async (url, init) => {
     if (init && init.method === 'POST') {
@@ -211,25 +224,33 @@ test('x402 validates decimals, chainId, Transfer log, and blocks concurrent repl
       if (rpcReq.method === 'eth_chainId') {
         return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x2105' }), { status: 200 });
       }
-      return new Response(JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        result: {
-          status: '0x1',
-          blockNumber: '0x10',
-          logs: [
-            {
-              address: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
-              topics: [
-                '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
-                '0x0000000000000000000000002222222222222222222222222222222222222222',
-                '0x0000000000000000000000001111111111111111111111111111111111111111'
-              ],
-              data: '0x' + (10000).toString(16).padStart(64, '0')
-            }
-          ]
-        }
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
+      if (rpcReq.method === 'eth_blockNumber') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x12' }), { status: 200 });
+      }
+      if (rpcReq.method === 'eth_getBlockByNumber') {
+        const blockHex = rpcReq.params && rpcReq.params[0];
+        const ts = blockHex === '0x05' ? nowSec - 7200 : nowSec - 30;
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { timestamp: '0x' + ts.toString(16) }
+        }), { status: 200 });
+      }
+      if (rpcReq.method === 'eth_getTransactionReceipt') {
+        const requestedHash = rpcReq.params && rpcReq.params[0];
+        const blockNumber = requestedHash === staleTxHash
+          ? '0x05'
+          : (requestedHash === lowConfTxHash ? '0x12' : '0x10');
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            status: '0x1',
+            blockNumber,
+            logs: [validTransferLog]
+          }
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
     }
     return new Response(articleHtml, {
       status: 200,
@@ -246,12 +267,29 @@ test('x402 validates decimals, chainId, Transfer log, and blocks concurrent repl
     x402: {
       walletAddress: wallet,
       priceUsdc: '0.01',
+      minConfirmations: 2,
+      maxTxAgeSec: 3600,
       receiptsPath: path.join(tmpDir, 'x402.json'),
       fetchImpl
     }
   }, async (baseUrl) => {
     const unpaid = await fetch(`${baseUrl}/api/x402/markdown?url=https://example.com`);
     assert.equal(unpaid.status, 402);
+    const challenge = await unpaid.json();
+    assert.equal(challenge.minConfirmations, 2);
+    assert.equal(challenge.maxTxAgeSeconds, 3600);
+
+    const lowConf = await fetch(`${baseUrl}/api/x402/markdown?url=https://example.com`, {
+      headers: { 'x-pay': lowConfTxHash }
+    });
+    assert.equal(lowConf.status, 402);
+    assert.match((await lowConf.json()).reason, /Awaiting 2 confirmations/);
+
+    const stale = await fetch(`${baseUrl}/api/x402/markdown?url=https://example.com`, {
+      headers: { 'x-pay': staleTxHash }
+    });
+    assert.equal(stale.status, 402);
+    assert.match((await stale.json()).reason, /expired/i);
 
     // Concurrent replay with same txHash: only 1 succeeds
     const [p1, p2] = await Promise.all([
@@ -259,6 +297,58 @@ test('x402 validates decimals, chainId, Transfer log, and blocks concurrent repl
       fetch(`${baseUrl}/api/x402/markdown?url=https://example.com`, { headers: { 'x-pay': txHash } })
     ]);
     assert.deepEqual([p1.status, p2.status].sort(), [200, 402]);
+  });
+});
+
+test('BTC checkout rejects order activation if expiresAt elapses mid-flight before lock', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdapi-btc-exp-'));
+  const apiKeysPath = path.join(tmpDir, 'keys.json');
+  const ordersPath = path.join(tmpDir, 'orders.json');
+  const btcAddress = '1TestBtcAddress222222222222222222';
+  const nowSec = Math.floor(Date.now() / 1000);
+  let forceExpireRef = null;
+
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/txs')) {
+      // Simulate expiration happening while blockchain query was in flight
+      if (forceExpireRef) forceExpireRef();
+      return new Response(JSON.stringify([
+        {
+          txid: 'tx_after_expiry',
+          status: { confirmed: true, block_height: 850000, block_time: nowSec + 10 },
+          vout: [{ scriptpubkey_address: btcAddress, value: 15000 }]
+        }
+      ]), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  await withServer({
+    btcAddress,
+    apiKeysPath,
+    ordersPath,
+    minConfirmations: 1,
+    fetchImpl
+  }, async (baseUrl) => {
+    const order = await (await fetch(`${baseUrl}/api/payment/create-order`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plan: 'pro' })
+    })).json();
+
+    forceExpireRef = () => {
+      const store = JSON.parse(fs.readFileSync(ordersPath, 'utf8'));
+      store.orders[order.orderId].expiresAt = Date.now() - 1000;
+      fs.writeFileSync(ordersPath, JSON.stringify(store));
+    };
+
+    const checked = await (await fetch(`${baseUrl}/api/payment/check-order/${order.orderId}`, {
+      headers: { 'x-claim-token': order.claimToken }
+    })).json();
+
+    assert.equal(checked.status, 'expired');
+    assert.equal(checked.apiKey, null);
+    assert.equal(fs.existsSync(apiKeysPath), false);
   });
 });
 
@@ -329,17 +419,18 @@ nested
   assert.match(out.markdown, /````md\n```txt\nnested\n```\n````/);
 });
 
-test('htmlToMarkdown strips glossary tooltip titles from inline links', () => {
+test('htmlToMarkdown strips glossary tooltip titles while keeping short descriptive titles', () => {
   const { htmlToMarkdown } = require('../src/lib/converter');
   const html = `<!doctype html>
   <html><head><title>Link Tooltips</title></head>
   <body><article>
     <h1>Link Tooltips</h1>
-    <p>Read the <a href="https://example.test/pod" title="Verbose glossary tooltip noise for RAG chunks">Pod</a> documentation carefully before deploying workloads to a Kubernetes cluster.</p>
+    <p>Read the <a href="https://example.test/pod" title="Verbose glossary tooltip noise that bloats RAG vector chunks unnecessarily">Pod</a> documentation and <a href="https://example.test/spec" title="Open spec">specification</a> carefully before deploying workloads to a Kubernetes cluster.</p>
     <p>Each pod encapsulates one or more tightly coupled containers along with shared storage resources, a unique cluster IP address, and runtime configuration.</p>
   </article></body></html>`;
 
   const out = htmlToMarkdown('https://docs.example.test/pods', html);
   assert.match(out.markdown, /\[Pod\]\(https:\/\/example\.test\/pod\)/);
   assert.doesNotMatch(out.markdown, /Verbose glossary tooltip noise/);
+  assert.match(out.markdown, /\[specification\]\(https:\/\/example\.test\/spec "Open spec"\)/);
 });

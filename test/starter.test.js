@@ -63,8 +63,9 @@ test('writes exactly one output file using an injected fixed HTML response', asy
     status: 200,
     headers: { 'content-type': 'text/html; charset=utf-8' }
   });
+  const lookupImpl = (_host, _opts, cb) => cb(null, [{ address: '93.184.216.34', family: 4 }]);
 
-  const result = await starter.run(['https://example.com/articles/readable', outputPath], { fetchImpl });
+  const result = await starter.run(['https://example.com/articles/readable', outputPath], { fetchImpl, lookupImpl });
   assert.equal(result.outputPath, outputPath);
   assert.match(await fs.readFile(outputPath, 'utf8'), /Readable Test Article/);
   assert.deepEqual((await fs.readdir(tempDir)).sort(), ['article.md']);
@@ -164,14 +165,15 @@ test('preserves data-language hints, <pre> line divs, headerless tables, and uti
   assert.match(result.markdown, /```python\ndef check\(\):\n    return True\n```/);
 });
 
-test('strips redundant tooltip title attributes from links for cleaner RAG output', () => {
+test('strips glossary/tooltip link titles while preserving short meaningful titles', () => {
   const html = `<!doctype html>
   <html lang="en">
     <head><title>Pods Docs</title></head>
     <body>
       <article>
         <h1>Pods</h1>
-        <p>A Pod manages one or more <a href="https://kubernetes.io/docs/concepts/containers/" title="A lightweight and portable executable image that contains software and all of its dependencies.">containers</a> in a shared context.</p>
+        <p>A Pod manages one or more <a href="https://kubernetes.io/docs/concepts/containers/" class="glossary-tooltip" title="A lightweight and portable executable image that contains software and all of its dependencies.">containers</a> in a shared context alongside <a href="https://example.test/spec" title="Open RFC">documentation</a>.</p>
+        <p>Also strips exact redundant titles like <a href="https://example.test/api" title="API Reference">API Reference</a> from links.</p>
         <p>Additional paragraph text to keep extraction comfortably above the minimum readability threshold.</p>
       </article>
     </body>
@@ -180,4 +182,41 @@ test('strips redundant tooltip title attributes from links for cleaner RAG outpu
   const result = starter.convertHtml(new URL('https://kubernetes.io/docs/concepts/workloads/pods/'), html);
   assert.match(result.markdown, /\[containers\]\(https:\/\/kubernetes\.io\/docs\/concepts\/containers\/\)/);
   assert.doesNotMatch(result.markdown, /lightweight and portable executable image/);
+  assert.match(result.markdown, /\[documentation\]\(https:\/\/example\.test\/spec "Open RFC"\)/);
+  assert.match(result.markdown, /\[API Reference\]\(https:\/\/example\.test\/api\)/);
+});
+
+test('blocks DNS rebinding SSRF and chunked responses exceeding 10 MB without Content-Length', async () => {
+  let fetched = false;
+  const fetchImpl = async () => {
+    fetched = true;
+    return new Response('<html><body>ok</body></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html' }
+    });
+  };
+  const evilLookup = (_host, _opts, cb) => cb(null, [{ address: '169.254.169.254', family: 4 }]);
+
+  await assert.rejects(
+    () => starter.fetchPublicHtml('https://rebind.evil.test/latest/meta-data', { fetchImpl, lookupImpl: evilLookup }),
+    /private or reserved network/i
+  );
+  assert.equal(fetched, false);
+
+  const bigLookup = (_host, _opts, cb) => cb(null, [{ address: '93.184.216.34', family: 4 }]);
+  const bigStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(starter.MAX_RESPONSE_BYTES + 1024));
+      controller.close();
+    }
+  });
+  const bigFetch = async () => new Response(bigStream, {
+    status: 200,
+    headers: { 'content-type': 'text/html; charset=utf-8' }
+  });
+
+  await assert.rejects(
+    () => starter.fetchPublicHtml('https://example.test/huge', { fetchImpl: bigFetch, lookupImpl: bigLookup }),
+    /exceeds 10 MB limit/
+  );
 });

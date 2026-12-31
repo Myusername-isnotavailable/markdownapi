@@ -9,7 +9,7 @@ Convert exactly one public webpage into one local Markdown file. This is a local
 
 ## Requirements
 
-- Node.js 18 or newer and npm.
+- Node.js 20 or newer and npm.
 - The supplied skill directory, including `package.json` and `package-lock.json`.
 
 ## Inputs
@@ -42,8 +42,8 @@ The script writes one UTF-8 Markdown file containing the readable article body. 
 
 - One URL per run; no batch processing.
 - Direct HTML download only; no JavaScript rendering, login flow, CAPTCHA bypass, paywall bypass, cookie injection, or proxy rotation.
-- HTTP/HTTPS only; embedded credentials, localhost, and common private-network addresses are rejected.
-- Requests time out after 15 seconds and HTML responses are limited to 10 MB.
+- HTTP/HTTPS only; embedded credentials, localhost, private-network URLs, and DNS records resolving to private/reserved IP ranges are rejected.
+- Requests disallow redirects, time out after 15 seconds, and enforce a streaming 10 MB HTML response limit.
 - Do not pass secrets, session cookies, access tokens, private URLs, or URLs whose access you are not authorized to use.
 
 ## Example

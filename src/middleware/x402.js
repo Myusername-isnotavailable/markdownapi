@@ -8,7 +8,9 @@ const TRANSFER_EVENT_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a116
 const BASE_MAINNET_CHAIN_ID = '0x2105';
 const DEFAULT_RPC_URL = process.env.BASE_RPC_URL || 'https://mainnet.base.org';
 const DEFAULT_PRICE_USDC = process.env.X402_PRICE_USDC || '0.01';
-const DEFAULT_MIN_CONFIRMATIONS = Number.parseInt(process.env.X402_MIN_CONFIRMATIONS || '1', 10);
+const DEFAULT_MIN_CONFIRMATIONS = Number.parseInt(process.env.X402_MIN_CONFIRMATIONS || '2', 10);
+const DEFAULT_MAX_TX_AGE_SEC = Number.parseInt(process.env.X402_MAX_TX_AGE_SEC || '3600', 10);
+const MAX_FUTURE_CLOCK_SKEW_SEC = 120;
 const DEFAULT_RECEIPTS_PATH = process.env.X402_RECEIPTS_PATH || path.join(__dirname, '..', '..', 'data', 'x402-receipts.json');
 
 function toMicroUsdc(decimalString) {
@@ -72,6 +74,8 @@ async function verifyBaseUsdcTx({
   rpcUrl = DEFAULT_RPC_URL,
   expectedChainId = BASE_MAINNET_CHAIN_ID,
   minConfirmations = DEFAULT_MIN_CONFIRMATIONS,
+  maxTxAgeSec = DEFAULT_MAX_TX_AGE_SEC,
+  nowMs = Date.now(),
   fetchImpl = global.fetch
 }) {
   const expectedToTopic = padTopicAddress(walletAddress);
@@ -105,6 +109,25 @@ async function verifyBaseUsdcTx({
     }
   }
 
+  let blockTimestamp = null;
+  if (maxTxAgeSec > 0) {
+    if (typeof receipt.blockNumber !== 'string') {
+      return { valid: false, reason: 'Transaction block number missing for freshness check' };
+    }
+    const block = await rpcCall(rpcUrl, 'eth_getBlockByNumber', [receipt.blockNumber, false], fetchImpl);
+    if (!block || typeof block.timestamp !== 'string') {
+      return { valid: false, reason: 'Unable to verify payment transaction timestamp' };
+    }
+    blockTimestamp = Number(BigInt(block.timestamp));
+    const nowSec = Math.floor(nowMs / 1000);
+    if (blockTimestamp > nowSec + MAX_FUTURE_CLOCK_SKEW_SEC) {
+      return { valid: false, reason: 'Transaction block timestamp is in the future' };
+    }
+    if ((nowSec - blockTimestamp) > maxTxAgeSec) {
+      return { valid: false, reason: `Payment transaction expired (older than ${maxTxAgeSec}s freshness window)` };
+    }
+  }
+
   const logs = Array.isArray(receipt.logs) ? receipt.logs : [];
   for (const log of logs) {
     const addr = String(log.address || '').toLowerCase();
@@ -115,7 +138,13 @@ async function verifyBaseUsdcTx({
     if (typeof log.data !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(log.data)) continue;
     const transferred = BigInt(log.data);
     if (transferred >= minMicroUsdc) {
-      return { valid: true, amountMicroUsdc: transferred.toString(), txHash };
+      return {
+        valid: true,
+        amountMicroUsdc: transferred.toString(),
+        txHash,
+        blockNumber: receipt.blockNumber || null,
+        blockTimestamp
+      };
     }
   }
 
@@ -131,7 +160,10 @@ function createX402Middleware(options = {}) {
   const expectedChainId = options.expectedChainId === undefined ? BASE_MAINNET_CHAIN_ID : options.expectedChainId;
   const minConfirmations = Number.isInteger(options.minConfirmations)
     ? options.minConfirmations
-    : (Number.isInteger(DEFAULT_MIN_CONFIRMATIONS) && DEFAULT_MIN_CONFIRMATIONS >= 1 ? DEFAULT_MIN_CONFIRMATIONS : 1);
+    : (Number.isInteger(DEFAULT_MIN_CONFIRMATIONS) && DEFAULT_MIN_CONFIRMATIONS >= 1 ? DEFAULT_MIN_CONFIRMATIONS : 2);
+  const maxTxAgeSec = Number.isInteger(options.maxTxAgeSec) && options.maxTxAgeSec >= 0
+    ? options.maxTxAgeSec
+    : (Number.isInteger(DEFAULT_MAX_TX_AGE_SEC) && DEFAULT_MAX_TX_AGE_SEC >= 0 ? DEFAULT_MAX_TX_AGE_SEC : 3600);
   const fetchImpl = options.fetchImpl || global.fetch;
 
   return async function x402Gate(req, res, next) {
@@ -146,6 +178,8 @@ function createX402Middleware(options = {}) {
       res.setHeader('X-402-Currency', 'USDC');
       res.setHeader('X-402-Network', 'base');
       res.setHeader('X-402-Wallet', walletAddress);
+      res.setHeader('X-402-Min-Confirmations', String(minConfirmations));
+      res.setHeader('X-402-Max-Age', String(maxTxAgeSec));
       return res.status(402).json({
         error: 'Payment required',
         version: '1',
@@ -154,7 +188,9 @@ function createX402Middleware(options = {}) {
         network: 'base',
         tokenContract: BASE_USDC_CONTRACT,
         wallet: walletAddress,
-        instructions: 'Send Base USDC to wallet and retry with X-Pay: <base64({txHash}) or 0x-txHash>'
+        minConfirmations,
+        maxTxAgeSeconds: maxTxAgeSec,
+        instructions: `Send fresh Base USDC transfer (within ${maxTxAgeSec}s, single-use per txHash) to wallet and retry with X-Pay: <base64({txHash}) or 0x-txHash>`
       });
     }
 
@@ -180,6 +216,8 @@ function createX402Middleware(options = {}) {
           rpcUrl,
           expectedChainId,
           minConfirmations,
+          maxTxAgeSec,
+          nowMs: typeof options.now === 'function' ? options.now() : Date.now(),
           fetchImpl
         });
         if (!check.valid) {
@@ -196,6 +234,7 @@ function createX402Middleware(options = {}) {
           used[parsed.txHash] = {
             redeemedAt: new Date().toISOString(),
             amountMicroUsdc: check.amountMicroUsdc,
+            blockNumber: check.blockNumber,
             url: typeof req.query.url === 'string' ? req.query.url.slice(0, 512) : ''
           };
           writeJsonAtomic(receiptsPath, used);
