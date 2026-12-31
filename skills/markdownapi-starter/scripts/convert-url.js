@@ -54,18 +54,49 @@ function shouldStripLinkTitle(link) {
 
 function extractCodeLanguage(pre) {
   const code = pre.querySelector('code');
+  const langContainer = pre.closest('[data-language], [data-nb-lang], [data-lang]');
   const rawDataLang =
     pre.getAttribute('data-language') ||
     pre.getAttribute('data-nb-lang') ||
     pre.getAttribute('data-lang') ||
     (code && (code.getAttribute('data-language') || code.getAttribute('data-nb-lang') || code.getAttribute('data-lang'))) ||
+    (langContainer && (langContainer.getAttribute('data-language') || langContainer.getAttribute('data-nb-lang') || langContainer.getAttribute('data-lang'))) ||
     '';
   const cleanedData = rawDataLang.trim().toLowerCase();
   if (/^[a-z0-9_+-]+$/.test(cleanedData)) return cleanedData;
 
-  const classHint = `${code ? code.className : ''} ${pre.className || ''}`;
+  const classHint = `${code ? code.className : ''} ${pre.className || ''} ${langContainer ? langContainer.className : ''}`;
   const match = classHint.match(/(?:^|\s)(?:language|lang)-([a-z0-9_+-]+)/i);
-  return match ? match[1].toLowerCase() : '';
+  if (match) return match[1].toLowerCase();
+
+  const ariaContainer = pre.closest('[aria-roledescription="code block"][aria-label]');
+  const ariaLabel = ariaContainer ? (ariaContainer.getAttribute('aria-label') || '').trim() : '';
+  const ariaMatch = ariaLabel.match(/^([a-z0-9_+-]+)\s*,/i);
+  return ariaMatch ? ariaMatch[1].toLowerCase() : '';
+}
+
+function unwrapCodeWrapperDivs(pre) {
+  if (pre.closest('nav, [role="navigation"], header, [role="banner"], footer')) return;
+  let cur = pre;
+  while (
+    cur.parentElement &&
+    cur.parentElement.tagName === 'DIV' &&
+    !cur.parentElement.querySelector('h1, h2, h3, h4, h5, h6, table, ul, ol, blockquote, article, main, p')
+  ) {
+    const parentDiv = cur.parentElement;
+    const clone = parentDiv.cloneNode(true);
+    for (const el of clone.querySelectorAll('pre, button')) el.remove();
+    const nonPreUiText = (clone.textContent || '').trim();
+    if (nonPreUiText.length > 200) break;
+
+    const innerPres = [...parentDiv.querySelectorAll('pre')];
+    if (innerPres.length > 1) {
+      parentDiv.replaceWith(...innerPres);
+      cur = innerPres[0];
+    } else {
+      parentDiv.replaceWith(cur);
+    }
+  }
 }
 
 /**
@@ -80,7 +111,10 @@ function prepareDocumentForReadability(document) {
   }
   const classesToPreserve = new Set();
 
-  for (const pre of document.querySelectorAll('pre')) {
+  for (const pre of [...document.querySelectorAll('pre')]) {
+    for (const gutter of pre.querySelectorAll('.code-line-number, .line-number, [data-line-number], [aria-hidden="true"][class*="line-number" i]')) {
+      gutter.remove();
+    }
     for (const br of pre.querySelectorAll('br')) {
       br.replaceWith(document.createTextNode('\n'));
     }
@@ -97,6 +131,13 @@ function prepareDocumentForReadability(document) {
       pre.classList.add(token);
       classesToPreserve.add(token);
     }
+    const code = pre.querySelector('code');
+    if (code) {
+      code.textContent = code.textContent;
+    } else {
+      pre.textContent = pre.textContent;
+    }
+    unwrapCodeWrapperDivs(pre);
   }
 
   return { classesToPreserve: [...classesToPreserve] };

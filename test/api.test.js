@@ -434,3 +434,28 @@ test('htmlToMarkdown strips glossary tooltip titles while keeping short descript
   assert.doesNotMatch(out.markdown, /Verbose glossary tooltip noise/);
   assert.match(out.markdown, /\[specification\]\(https:\/\/example\.test\/spec "Open spec"\)/);
 });
+
+test('htmlToMarkdown preserves nested Next.js/Tailwind Shiki code blocks through Readability', () => {
+  const { htmlToMarkdown } = require('../src/lib/converter');
+  const html = `<!doctype html>
+  <html><head><title>Next.js Setup</title></head>
+  <body><article>
+    <h1>Installation</h1>
+    <p>Create a new Next.js application using the official interactive CLI starter template below.</p>
+    <div class="prose">
+      <div class="not-prose">
+        <div class="my-4 rounded-lg group/copy relative overflow-hidden">
+          <button type="button">Copy code</button>
+          <div class="border-gray-400 border-x">
+            <pre><code><span class="line"><span>pnpm create next-app@latest</span></span>
+<span class="line"><span>pnpm dev</span></span></code></pre>
+          </div>
+        </div>
+      </div>
+    </div>
+    <p>Follow the interactive prompts to configure TypeScript, ESLint, and Tailwind CSS support automatically.</p>
+  </article></body></html>`;
+
+  const out = htmlToMarkdown('https://nextjs.org/docs/install', html);
+  assert.match(out.markdown, /```\npnpm create next-app@latest\npnpm dev\n```/);
+});

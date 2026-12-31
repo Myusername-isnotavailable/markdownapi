@@ -220,3 +220,27 @@ test('blocks DNS rebinding SSRF and chunked responses exceeding 10 MB without Co
     /exceeds 10 MB limit/
   );
 });
+
+test('unwraps nested Shiki/Tailwind code wrappers and strips line-number gutters through Readability', () => {
+  const html = `<!doctype html>
+  <html lang="en">
+    <head><title>Row Level Security</title></head>
+    <body>
+      <article class="prose max-w-none">
+        <h1>Row Level Security</h1>
+        <p>Protect PostgreSQL tables with row-level policies scoped to the authenticated user identifier.</p>
+        <div class="shiki group relative not-prose border rounded-lg shadow-codeblock">
+          <button type="button">Copy</button>
+          <div class="code-scroll" role="group" aria-roledescription="code block" aria-label="SQL, 2 lines">
+            <pre><code><div class="group/row contents"><div aria-hidden="true" class="code-line-number">1</div><div class="code-line-content"><span>create policy "read own"</span></div></div><div class="group/row contents"><div aria-hidden="true" class="code-line-number">2</div><div class="code-line-content"><span>on todos for select using (true);</span></div></div></code></pre>
+          </div>
+        </div>
+        <p>Additional explanation ensuring Readability treats the page as full technical documentation.</p>
+      </article>
+    </body>
+  </html>`;
+
+  const result = starter.convertHtml(new URL('https://supabase.com/docs/rls'), html);
+  assert.match(result.markdown, /```sql\ncreate policy "read own"\non todos for select using \(true\);\n```/);
+  assert.doesNotMatch(result.markdown, /^1$/m);
+});
