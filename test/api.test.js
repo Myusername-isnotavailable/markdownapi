@@ -580,3 +580,122 @@ test('enforces x402/BTC endpoint validation, minConfirmations >= 1, missing BTC 
     assert.match((await largeRes.json()).error, /exceeds 32 KB limit/);
   });
 });
+
+test('emits x402 v2 PAYMENT-REQUIRED header, caches negative txs, bounds RPC JSON, prunes stale orders, and blocks TRUST_PROXY=true in production', async () => {
+  const { createApp } = require('../src/index');
+  const { readBoundedJson } = require('../src/lib/store');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdapi-hive-sec-'));
+  const ordersPath = path.join(tmpDir, 'orders.json');
+  const wallet = '0xe08598ee88b7670de2570d6d8fac9d854f1086db';
+
+  // Seed a stale expired order (>2h past expiresAt) AND existing usedTxIds to verify pruning keeps usedTxIds intact
+  const now = Date.now();
+  fs.writeFileSync(ordersPath, JSON.stringify({
+    orders: {
+      stale_old_order: { id: 'stale_old_order', plan: 'pro', expectedSats: 15000, status: 'pending', createdAt: now - 100000000, expiresAt: now - 7200000 }
+    },
+    usedTxIds: { already_redeemed_tx: 'paid_order_1' }
+  }));
+
+  let rpcCalls = 0;
+  const x402Fetch = async () => {
+    rpcCalls += 1;
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x2105' }), { status: 200 });
+  };
+
+  const btcAddr = '1QATestAddressHive402111111111111';
+  await withServer({
+    btcAddress: btcAddr,
+    apiKeysPath: path.join(tmpDir, 'keys.json'),
+    ordersPath,
+    minConfirmations: 1,
+    fetchImpl: async (url) => {
+      if (String(url).includes('/txs')) {
+        return new Response(JSON.stringify([
+          {
+            txid: 'already_redeemed_tx',
+            status: { confirmed: true, block_height: 850000, block_time: Math.floor(Date.now() / 1000) },
+            vout: [{ scriptpubkey_address: btcAddr, value: 15000 }]
+          }
+        ]), { status: 200 });
+      }
+      return new Response('ok', { status: 200 });
+    },
+    x402: {
+      walletAddress: wallet,
+      priceUsdc: '0.01',
+      minConfirmations: 2,
+      receiptsPath: path.join(tmpDir, 'x402.json'),
+      fetchImpl: x402Fetch
+    }
+  }, async (baseUrl) => {
+    const unpaid = await fetch(`${baseUrl}/api/x402/markdown?url=https://example.com`);
+    assert.equal(unpaid.status, 402);
+    const prHeader = unpaid.headers.get('payment-required');
+    assert.ok(prHeader, 'Expected PAYMENT-REQUIRED header on 402');
+    const decoded = JSON.parse(Buffer.from(prHeader, 'base64').toString('utf8'));
+    assert.deepEqual(decoded, {
+      x402Version: 2,
+      accepts: [
+        {
+          scheme: 'exact',
+          network: 'eip155:8453',
+          asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+          amount: '10000',
+          payTo: wallet
+        }
+      ]
+    });
+
+    // Negative tx cache suppresses repeated RPC hits for the same unconfirmed/missing txHash
+    const badTx = '0x' + 'f'.repeat(64);
+    const r1 = await fetch(`${baseUrl}/api/x402/markdown?url=https://example.com`, { headers: { 'x-pay': badTx } });
+    assert.equal(r1.status, 402);
+    const callsAfterFirst = rpcCalls;
+    const r2 = await fetch(`${baseUrl}/api/x402/markdown?url=https://example.com`, { headers: { 'x-pay': badTx } });
+    assert.equal(r2.status, 402);
+    assert.equal(rpcCalls, callsAfterFirst, 'Repeated invalid txHash should hit negative cache');
+
+    // Creating a new BTC order prunes stale expired orders
+    const created = await (await fetch(`${baseUrl}/api/payment/create-order`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plan: 'pro' })
+    })).json();
+    assert.equal(created.expectedSats, 15000);
+    const stored = JSON.parse(fs.readFileSync(ordersPath, 'utf8'));
+    assert.equal(Object.hasOwn(stored.orders, 'stale_old_order'), false);
+    assert.equal(stored.usedTxIds.already_redeemed_tx, 'paid_order_1');
+
+    // Redeemed BTC txid cannot be replayed against a newly created order of exact same amount
+    const replayCheck = await (await fetch(`${baseUrl}/api/payment/check-order/${created.orderId}`, {
+      headers: { 'x-claim-token': created.claimToken }
+    })).json();
+    assert.equal(replayCheck.status, 'pending');
+    assert.equal(replayCheck.apiKey, null);
+  });
+
+  // Bounded JSON rejects oversized upstream responses and cancels stream when Content-Length exceeds cap
+  const bigRes = new Response('{"data":"' + 'x'.repeat(300_000) + '"}', { status: 200 });
+  await assert.rejects(() => readBoundedJson(bigRes, 262_144), /exceeds 262144 byte limit/);
+
+  let canceled = false;
+  await assert.rejects(() => readBoundedJson({
+    headers: new Headers({ 'content-length': '999999' }),
+    body: { cancel: async () => { canceled = true; } }
+  }, 262_144), /exceeds 262144 byte limit/);
+  assert.equal(canceled, true);
+
+  // TRUST_PROXY=true (string/boolean/uppercase) rejected in production
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    assert.throws(() => createApp({ trustProxy: 'true' }), /TRUST_PROXY=true is disallowed in production/);
+    assert.throws(() => createApp({ trustProxy: true }), /TRUST_PROXY=true is disallowed in production/);
+    assert.throws(() => createApp({ trustProxy: ' TRUE ' }), /TRUST_PROXY=true is disallowed in production/);
+  } finally {
+    if (prevEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevEnv;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

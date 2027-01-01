@@ -1,9 +1,11 @@
 'use strict';
 
 const path = require('node:path');
-const { readJsonStrict, writeJsonAtomic, withFileLock, withKeyLock, assertTrustedEndpointUrl } = require('../lib/store');
+const { readJsonStrict, writeJsonAtomic, withFileLock, withKeyLock, assertTrustedEndpointUrl, readBoundedJson } = require('../lib/store');
 
 const BASE_USDC_CONTRACT = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+const BASE_USDC_CHECKSUM = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+const BASE_CAIP2_NETWORK = 'eip155:8453';
 const TRANSFER_EVENT_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const BASE_MAINNET_CHAIN_ID = '0x2105';
 const DEFAULT_RPC_URL = process.env.BASE_RPC_URL || 'https://mainnet.base.org';
@@ -11,7 +13,27 @@ const DEFAULT_PRICE_USDC = process.env.X402_PRICE_USDC || '0.01';
 const DEFAULT_MIN_CONFIRMATIONS = Number.parseInt(process.env.X402_MIN_CONFIRMATIONS || '2', 10);
 const DEFAULT_MAX_TX_AGE_SEC = Number.parseInt(process.env.X402_MAX_TX_AGE_SEC || '3600', 10);
 const MAX_FUTURE_CLOCK_SKEW_SEC = 120;
+const RPC_CHAIN_CACHE_TTL_MS = 5 * 60 * 1000;
+const NEGATIVE_TX_CACHE_TTL_MS = 5000;
+const MAX_NEGATIVE_TX_CACHE = 500;
 const DEFAULT_RECEIPTS_PATH = process.env.X402_RECEIPTS_PATH || path.join(__dirname, '..', '..', 'data', 'x402-receipts.json');
+const liveChainIdCache = new Map();
+
+function buildPaymentRequiredHeader({ amountMicroUsdc, payTo }) {
+  const payload = {
+    x402Version: 2,
+    accepts: [
+      {
+        scheme: 'exact',
+        network: BASE_CAIP2_NETWORK,
+        asset: BASE_USDC_CHECKSUM,
+        amount: String(amountMicroUsdc),
+        payTo
+      }
+    ]
+  };
+  return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
+}
 
 function toMicroUsdc(decimalString) {
   const s = String(decimalString ?? '').trim();
@@ -60,7 +82,7 @@ async function rpcCall(rpcUrl, method, params, fetchImpl) {
   if (!res.ok) {
     throw new Error(`Base RPC HTTP ${res.status}`);
   }
-  const payload = await res.json();
+  const payload = await readBoundedJson(res, 262_144);
   if (payload && payload.error) {
     throw new Error(`Base RPC error: ${payload.error.message || 'unknown'}`);
   }
@@ -100,9 +122,16 @@ async function verifyBaseUsdcTx({
   }
 
   if (expectedChainId) {
-    const chainId = await rpcCall(safeRpcUrl, 'eth_chainId', [], fetchImpl);
-    if (String(chainId || '').toLowerCase() !== expectedChainId.toLowerCase()) {
-      return { valid: false, reason: 'RPC endpoint is not on expected Base chain' };
+    const cacheKey = `${safeRpcUrl}::${expectedChainId.toLowerCase()}`;
+    const cached = fetchImpl === global.fetch ? liveChainIdCache.get(cacheKey) : null;
+    if (!cached || Date.now() >= cached.expiresAt) {
+      const chainId = await rpcCall(safeRpcUrl, 'eth_chainId', [], fetchImpl);
+      if (String(chainId || '').toLowerCase() !== expectedChainId.toLowerCase()) {
+        return { valid: false, reason: 'RPC endpoint is not on expected Base chain' };
+      }
+      if (fetchImpl === global.fetch) {
+        liveChainIdCache.set(cacheKey, { expiresAt: Date.now() + RPC_CHAIN_CACHE_TTL_MS });
+      }
     }
   }
 
@@ -180,6 +209,10 @@ function createX402Middleware(options = {}) {
     ? options.maxTxAgeSec
     : (Number.isInteger(DEFAULT_MAX_TX_AGE_SEC) && DEFAULT_MAX_TX_AGE_SEC >= 0 ? DEFAULT_MAX_TX_AGE_SEC : 3600);
   const fetchImpl = options.fetchImpl || global.fetch;
+  const negativeTxCache = new Map();
+  const paymentRequiredHeader = walletAddress
+    ? buildPaymentRequiredHeader({ amountMicroUsdc: minMicroUsdc, payTo: walletAddress })
+    : '';
 
   return async function x402Gate(req, res, next) {
     if (!walletAddress) {
@@ -188,6 +221,7 @@ function createX402Middleware(options = {}) {
 
     const header = req.headers['x-pay'] || req.headers['x-payment'];
     if (!header) {
+      res.setHeader('PAYMENT-REQUIRED', paymentRequiredHeader);
       res.setHeader('X-402-Version', '1');
       res.setHeader('X-402-Price', priceUsdc);
       res.setHeader('X-402-Currency', 'USDC');
@@ -224,6 +258,12 @@ function createX402Middleware(options = {}) {
           return res.status(402).json({ error: 'Payment transaction already redeemed (anti-replay)' });
         }
 
+        const nowMs = typeof options.now === 'function' ? options.now() : Date.now();
+        const negCached = negativeTxCache.get(parsed.txHash);
+        if (negCached && Date.now() < negCached.expiresAt) {
+          return res.status(402).json({ error: 'Payment verification failed', reason: negCached.reason });
+        }
+
         const check = await verifyBaseUsdcTx({
           txHash: parsed.txHash,
           walletAddress,
@@ -232,10 +272,18 @@ function createX402Middleware(options = {}) {
           expectedChainId,
           minConfirmations,
           maxTxAgeSec,
-          nowMs: typeof options.now === 'function' ? options.now() : Date.now(),
+          nowMs,
           fetchImpl
         });
         if (!check.valid) {
+          if (negativeTxCache.size >= MAX_NEGATIVE_TX_CACHE) {
+            const firstKey = negativeTxCache.keys().next().value;
+            if (firstKey !== undefined) negativeTxCache.delete(firstKey);
+          }
+          negativeTxCache.set(parsed.txHash, {
+            reason: check.reason,
+            expiresAt: Date.now() + NEGATIVE_TX_CACHE_TTL_MS
+          });
           return res.status(402).json({ error: 'Payment verification failed', reason: check.reason });
         }
 
@@ -272,5 +320,6 @@ module.exports = {
   createX402Middleware,
   verifyBaseUsdcTx,
   parsePaymentHeader,
-  toMicroUsdc
+  toMicroUsdc,
+  buildPaymentRequiredHeader
 };

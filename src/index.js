@@ -15,10 +15,26 @@ const { createPaymentRouter } = require('./routes/payment');
 const { createX402Middleware } = require('./middleware/x402');
 
 function parseTrustProxy(val) {
-  if (val === 'true') return true;
-  if (val === 'false' || val === undefined || val === '') return 'loopback';
-  const num = Number.parseInt(val, 10);
-  return Number.isInteger(num) ? num : val;
+  const normalized = typeof val === 'string' ? val.trim().toLowerCase() : val;
+  if (normalized === true || normalized === 'true') {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('TRUST_PROXY=true is disallowed in production; specify proxy hop count or trusted IP/CIDR.');
+    }
+    return true;
+  }
+  if (normalized === false || normalized === 'false' || normalized === undefined || normalized === '') {
+    return 'loopback';
+  }
+  if (typeof normalized === 'number') {
+    if (!Number.isInteger(normalized) || normalized < 0) {
+      throw new Error('Invalid TRUST_PROXY numeric hop count');
+    }
+    return normalized;
+  }
+  if (/^\d+$/.test(String(val).trim())) {
+    return Number.parseInt(String(val).trim(), 10);
+  }
+  return String(val).trim();
 }
 
 function createApp(options = {}) {
@@ -61,6 +77,22 @@ function createApp(options = {}) {
     message: { error: 'Too many payment requests. Please wait a minute.' }
   });
 
+  const x402Limiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: Number.parseInt(process.env.X402_RATE_LIMIT_MAX || '60', 10),
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many x402 requests. Please wait a minute.' }
+  });
+
+  const apiKeyLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: Number.parseInt(process.env.API_KEY_RATE_LIMIT_MAX || '120', 10),
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many API key requests. Please slow down.' }
+  });
+
   app.get('/api/status', (req, res) => {
     res.json({
       status: 'ok',
@@ -82,9 +114,22 @@ function createApp(options = {}) {
     fetchImpl: options.fetchImpl
   });
 
+  const x402Cors = cors({
+    exposedHeaders: [
+      'PAYMENT-REQUIRED',
+      'X-402-Version',
+      'X-402-Price',
+      'X-402-Currency',
+      'X-402-Network',
+      'X-402-Wallet',
+      'X-402-Min-Confirmations',
+      'X-402-Max-Age'
+    ]
+  });
+
   // Open CORS for machine-callable markdown endpoints; restrict payment routes
   app.use('/api/markdown', cors());
-  app.use('/api/x402/markdown', cors(), x402Gate, markdownRouter);
+  app.use('/api/x402/markdown', x402Cors, x402Limiter, x402Gate, markdownRouter);
   app.use('/api/payment', paymentLimiter, paymentRouter);
 
   app.use('/api/markdown', (req, res, next) => {
@@ -92,7 +137,7 @@ function createApp(options = {}) {
       req.rateLimitApplied = true;
       return publicLimiter(req, res, next);
     }
-    return next();
+    return apiKeyLimiter(req, res, next);
   }, apiKeyAuth, markdownRouter);
 
   // Explicit 404 for unknown /api/* routes before SPA fallback

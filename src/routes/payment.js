@@ -3,7 +3,7 @@
 const express = require('express');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { readJsonStrict, writeJsonAtomic, withFileLock, withKeyLock, assertTrustedEndpointUrl } = require('../lib/store');
+const { readJsonStrict, writeJsonAtomic, withFileLock, withKeyLock, assertTrustedEndpointUrl, readBoundedJson, readBoundedText } = require('../lib/store');
 const { hashApiKey } = require('../middleware/auth');
 
 const DEFAULT_BTC_ADDRESS = (process.env.BTC_ADDRESS || '').trim();
@@ -13,6 +13,8 @@ const DEFAULT_BTC_API_BASE = (process.env.BTC_API_BASE || 'https://mempool.space
 const RAW_MIN_CONFS = Number.parseInt(process.env.BTC_MIN_CONFIRMATIONS || '1', 10);
 const DEFAULT_MIN_CONFIRMATIONS = Number.isInteger(RAW_MIN_CONFS) && RAW_MIN_CONFS >= 1 ? RAW_MIN_CONFS : 1;
 const ORDER_TTL_MS = 24 * 60 * 60 * 1000;
+const EXPIRED_ORDER_RETENTION_MS = 60 * 60 * 1000;
+const MAX_PENDING_ORDERS = 200;
 const ORDER_ID_PATTERN = /^[0-9a-f]{16}$/;
 
 const PLANS = {
@@ -62,7 +64,7 @@ async function findMatchingBtcTx({
   if (!res.ok) {
     throw new Error(`BTC explorer returned HTTP ${res.status}`);
   }
-  const txs = await res.json();
+  const txs = await readBoundedJson(res, 524_288);
   if (!Array.isArray(txs)) {
     throw new Error('Unexpected BTC explorer payload');
   }
@@ -75,7 +77,7 @@ async function findMatchingBtcTx({
     if (!tipRes.ok) {
       throw new Error(`BTC tip height returned HTTP ${tipRes.status}`);
     }
-    const parsedTip = Number.parseInt(await tipRes.text(), 10);
+    const parsedTip = Number.parseInt(await readBoundedText(tipRes, 64), 10);
     if (!Number.isInteger(parsedTip) || parsedTip <= 0) {
       throw new Error('Invalid BTC tip height response');
     }
@@ -149,6 +151,29 @@ function createPaymentRouter(options = {}) {
         state.usedTxIds = state.usedTxIds || {};
 
         const now = Date.now();
+        let activePendingCount = 0;
+        for (const [existingId, existing] of Object.entries(orders)) {
+          if (!existing || typeof existing !== 'object') {
+            delete orders[existingId];
+            continue;
+          }
+          const isStaleExpired = (
+            existing.status !== 'paid' &&
+            existing.expiresAt &&
+            now > (existing.expiresAt + EXPIRED_ORDER_RETENTION_MS)
+          );
+          if (isStaleExpired) {
+            delete orders[existingId];
+          } else if (existing.status === 'pending' && (!existing.expiresAt || existing.expiresAt >= now)) {
+            activePendingCount += 1;
+          }
+        }
+        if (activePendingCount >= MAX_PENDING_ORDERS) {
+          const busyErr = new Error('Too many pending BTC orders; try again later');
+          busyErr.statusCode = 503;
+          throw busyErr;
+        }
+
         const expectedSats = nextUniqueSats(PLANS[plan].priceSats, orders, now);
         const priceBtc = Number((expectedSats / 100_000_000).toFixed(8));
         const orderId = crypto.randomBytes(8).toString('hex');
@@ -182,6 +207,9 @@ function createPaymentRouter(options = {}) {
 
       return res.json(result);
     } catch (err) {
+      if (err && err.statusCode === 503) {
+        return res.status(503).json({ error: err.message });
+      }
       console.error('Create order error:', err.message);
       return res.status(500).json({ error: 'Failed to create BTC order' });
     }

@@ -15,6 +15,33 @@ const {
 
 const MIN_ARTICLE_TEXT_LENGTH = 40;
 const API_USER_AGENT = 'MarkdownAPI/1.1 (+https://github.com/Myusername-isnotavailable/markdownapi)';
+const MAX_CONCURRENT_CONVERSIONS = Math.max(1, Number.parseInt(process.env.MAX_CONCURRENT_CONVERSIONS || '4', 10) || 4);
+const MAX_QUEUED_CONVERSIONS = Math.max(1, Number.parseInt(process.env.MAX_QUEUED_CONVERSIONS || '12', 10) || 12);
+
+let activeConversions = 0;
+const conversionWaiters = [];
+
+function acquireConversionSlot() {
+  if (activeConversions < MAX_CONCURRENT_CONVERSIONS) {
+    activeConversions += 1;
+    return Promise.resolve();
+  }
+  if (conversionWaiters.length >= MAX_QUEUED_CONVERSIONS) {
+    const err = new Error('Server busy, too many concurrent conversions');
+    err.statusCode = 503;
+    return Promise.reject(err);
+  }
+  return new Promise((resolve) => conversionWaiters.push(resolve));
+}
+
+function releaseConversionSlot() {
+  const next = conversionWaiters.shift();
+  if (next) {
+    next();
+  } else if (activeConversions > 0) {
+    activeConversions -= 1;
+  }
+}
 
 const turndown = createTurndownService();
 
@@ -56,8 +83,13 @@ function htmlToMarkdown(urlHref, html) {
 }
 
 async function convertUrlToMarkdown(urlInput, options = {}) {
-  const { url, html } = await fetchPublicHtml(urlInput, options);
-  return htmlToMarkdown(url, html);
+  await acquireConversionSlot();
+  try {
+    const { url, html } = await fetchPublicHtml(urlInput, options);
+    return htmlToMarkdown(url, html);
+  } finally {
+    releaseConversionSlot();
+  }
 }
 
 module.exports = {

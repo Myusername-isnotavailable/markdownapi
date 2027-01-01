@@ -155,11 +155,56 @@ function withKeyLock(lockKey, fn) {
   return runSerialized(keyQueues, String(lockKey), fn);
 }
 
+async function readBoundedText(res, maxBytes = 262_144) {
+  const contentLength = res.headers && typeof res.headers.get === 'function'
+    ? Number(res.headers.get('content-length'))
+    : Number.NaN;
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    if (res.body && typeof res.body.cancel === 'function') {
+      await res.body.cancel().catch(() => {});
+    }
+    throw new Error(`Upstream response exceeds ${maxBytes} byte limit`);
+  }
+  const body = res.body;
+  if (!body || typeof body.getReader !== 'function') {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error(`Upstream response exceeds ${maxBytes} byte limit`);
+    }
+    return text;
+  }
+  const reader = body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Upstream response exceeds ${maxBytes} byte limit`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readBoundedJson(res, maxBytes = 262_144) {
+  const text = await readBoundedText(res, maxBytes);
+  return JSON.parse(text);
+}
+
 module.exports = {
   readJsonStrict,
   writeJsonAtomic,
   withFileLock,
   withKeyLock,
   acquireProcessFileLock,
-  assertTrustedEndpointUrl
+  assertTrustedEndpointUrl,
+  readBoundedText,
+  readBoundedJson
 };
