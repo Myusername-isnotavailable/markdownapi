@@ -2,6 +2,7 @@
 'use strict';
 
 const dns = require('node:dns');
+const fsSync = require('node:fs');
 const fs = require('node:fs/promises');
 const http = require('node:http');
 const https = require('node:https');
@@ -271,10 +272,11 @@ const turndown = createTurndownService();
 
 function usage() {
   return [
-    'Usage: node scripts/convert-url.js <public-http-url> [output-file]',
+    'Usage: node scripts/convert-url.js [--allow-outside] <public-http-url> [output-file]',
     '',
     'Fetches one public HTML page and writes clean Markdown.',
-    'The optional output-file defaults to markdownapi-<hostname>.md in the current directory.'
+    'The optional output-file defaults to markdownapi-<hostname>.md in the current directory',
+    'and must stay inside cwd unless --allow-outside is provided.'
   ].join('\n');
 }
 
@@ -723,13 +725,74 @@ function convertHtml(url, html) {
   }
 }
 
+function isInsideBaseDir(baseDir, candidatePath) {
+  const rel = path.relative(baseDir, candidatePath);
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function resolveRealAncestor(targetPath) {
+  let probe = targetPath;
+  while (true) {
+    try {
+      return { exists: true, realPath: fsSync.realpathSync(probe) };
+    } catch (err) {
+      if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) throw err;
+      const parent = path.dirname(probe);
+      if (parent === probe) return { exists: false, realPath: probe };
+      probe = parent;
+    }
+  }
+}
+
+function resolveSafeOutputPath(cwd, targetArg, url, allowOutside = false) {
+  const resolvedCwd = path.resolve(cwd);
+  const outputPath = path.resolve(resolvedCwd, targetArg || defaultOutputPath(url, resolvedCwd));
+  if (!allowOutside) {
+    if (!isInsideBaseDir(resolvedCwd, outputPath)) {
+      throw new Error('Output path must stay inside the current working directory (pass --allow-outside to override).');
+    }
+    const realCwd = fsSync.realpathSync(resolvedCwd);
+    const parentCheck = resolveRealAncestor(path.dirname(outputPath));
+    if (!parentCheck.exists || !isInsideBaseDir(realCwd, parentCheck.realPath)) {
+      throw new Error('Output path resolves outside the current working directory via symlink/junction (pass --allow-outside to override).');
+    }
+    try {
+      const targetStat = fsSync.lstatSync(outputPath);
+      if (targetStat.isSymbolicLink() || !isInsideBaseDir(realCwd, fsSync.realpathSync(outputPath))) {
+        throw new Error('Output path resolves outside the current working directory via symlink/junction (pass --allow-outside to override).');
+      }
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') throw err;
+    }
+  }
+  return outputPath;
+}
+
 async function run(argv = process.argv.slice(2), options = {}) {
-  if (argv.length < 1 || argv.length > 2 || argv[0] === '--help' || argv[0] === '-h') {
+  if (argv.includes('--help') || argv.includes('-h')) {
+    const text = usage();
+    (options.log || console.log)(text);
+    return { help: true, text };
+  }
+
+  let allowOutside = Boolean(options.allowOutsideCwd);
+  const positional = [];
+  for (const arg of argv) {
+    if (arg === '--allow-outside') {
+      allowOutside = true;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option: ${arg}\n\n${usage()}`);
+    } else {
+      positional.push(arg);
+    }
+  }
+
+  if (positional.length < 1 || positional.length > 2) {
     throw new Error(usage());
   }
-  const url = validatePublicHttpUrl(argv[0]);
+  const url = validatePublicHttpUrl(positional[0]);
   const cwd = options.cwd || process.cwd();
-  const outputPath = path.resolve(cwd, argv[1] || defaultOutputPath(url, cwd));
+  const outputPath = resolveSafeOutputPath(cwd, positional[1], url, allowOutside);
   const html = await fetchHtml(url, {
     fetchImpl: options.fetchImpl,
     lookupImpl: options.lookupImpl
@@ -741,7 +804,10 @@ async function run(argv = process.argv.slice(2), options = {}) {
 
 if (require.main === module) {
   run().then(
-    ({ title, outputPath }) => console.log(`Wrote${title ? ` “${title}”` : ''} to ${outputPath}`),
+    (res) => {
+      if (res && res.help) return;
+      console.log(`Wrote${res.title ? ` “${res.title}”` : ''} to ${res.outputPath}`);
+    },
     (error) => {
       console.error(error.message);
       process.exitCode = 1;

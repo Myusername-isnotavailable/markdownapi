@@ -15,7 +15,7 @@ Convert exactly one public webpage into one local Markdown file. This is a local
 ## Inputs
 
 - One absolute public `http://` or `https://` URL.
-- Optional output file path. If omitted, the script writes `markdownapi-<hostname>.md` to the current directory.
+- Optional output file path inside the current working directory (pass `--allow-outside` to write outside `cwd`). If omitted, the script writes `markdownapi-<hostname>.md` to the current directory.
 
 ## Procedure
 

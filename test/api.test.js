@@ -556,4 +556,27 @@ test('enforces x402/BTC endpoint validation, minConfirmations >= 1, missing BTC 
     child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`Worker exited ${code}`))));
   })));
   assert.equal(JSON.parse(fs.readFileSync(counterFile, 'utf8')).count, 20);
+
+  // Malformed JSON and oversized JSON must return 400 / 413 instead of 500
+  await withServer({
+    btcAddress: '1QATestAddress9999999999999999999',
+    apiKeysPath: path.join(lockTmp, 'keys.json'),
+    ordersPath: path.join(lockTmp, 'orders.json')
+  }, async (baseUrl) => {
+    const badJsonRes = await fetch(`${baseUrl}/api/payment/create-order`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{invalid-json'
+    });
+    assert.equal(badJsonRes.status, 400);
+    assert.match((await badJsonRes.json()).error, /Invalid JSON/);
+
+    const largeRes = await fetch(`${baseUrl}/api/payment/create-order`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plan: 'pro', junk: 'x'.repeat(40000) })
+    });
+    assert.equal(largeRes.status, 413);
+    assert.match((await largeRes.json()).error, /exceeds 32 KB limit/);
+  });
 });

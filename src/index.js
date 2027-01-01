@@ -107,8 +107,17 @@ function createApp(options = {}) {
   });
 
   app.use((err, req, res, next) => {
+    if (res.headersSent) {
+      return next(err);
+    }
+    if (err && (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400))) {
+      return res.status(400).json({ error: 'Invalid JSON request body' });
+    }
+    if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+      return res.status(413).json({ error: 'Request body exceeds 32 KB limit' });
+    }
     console.error(err.stack);
-    res.status(500).json({ error: 'Internal server error' });
+    return res.status(500).json({ error: 'Internal server error' });
   });
 
   return app;

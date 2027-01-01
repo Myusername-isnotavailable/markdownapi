@@ -116,11 +116,16 @@
     <section id="docs" class="docs">
       <h2>API, x402 &amp; MCP Reference</h2>
       <h3>1. REST Endpoint</h3>
-      <pre>GET /api/markdown?url=https://example.com</pre>
+      <pre>GET /api/markdown?url=https://example.com
+# Optional API key header: X-API-Key: md_...</pre>
       <h3>2. Pay-per-request for AI Agents (x402 Base USDC)</h3>
       <pre>GET /api/x402/markdown?url=https://example.com
-# Returns 402 Payment Required with X-402-* headers; retry with X-Pay: &lt;base-tx-hash&gt;</pre>
-      <h3>3. Local MCP Server (Claude Code, Codex, Cursor)</h3>
+# Returns 402 Payment Required with X-402-* headers (including X-402-Max-Age);
+# retry with X-Pay: &lt;base64({txHash}) or 0x&lt;64-hex-txHash&gt;&gt;</pre>
+      <h3>3. BTC Checkout &amp; API Key Activation</h3>
+      <pre>POST /api/payment/create-order   {"plan":"pro"}
+GET  /api/payment/check-order/&lt;orderId&gt;   (Header: x-claim-token: &lt;token&gt;)</pre>
+      <h3>4. Local MCP Server (Claude Code, Codex, Cursor)</h3>
       <pre>npm run mcp</pre>
     </section>
 

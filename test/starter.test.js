@@ -65,7 +65,7 @@ test('writes exactly one output file using an injected fixed HTML response', asy
   });
   const lookupImpl = (_host, _opts, cb) => cb(null, [{ address: '93.184.216.34', family: 4 }]);
 
-  const result = await starter.run(['https://example.com/articles/readable', outputPath], { fetchImpl, lookupImpl });
+  const result = await starter.run(['https://example.com/articles/readable', 'article.md'], { cwd: tempDir, fetchImpl, lookupImpl });
   assert.equal(result.outputPath, outputPath);
   assert.match(await fs.readFile(outputPath, 'utf8'), /Readable Test Article/);
   assert.deepEqual((await fs.readdir(tempDir)).sort(), ['article.md']);
@@ -292,4 +292,50 @@ test('unwrapCodeWrapperDivs retains non-UI siblings and sanitizes unsafe link/im
   const readPromise = starter.readHttpResponseWithLimit(fakeRes, starter.MAX_RESPONSE_BYTES);
   fakeRes.end(hugePayload);
   await assert.rejects(() => readPromise, /exceeds 10 MB limit/);
+});
+
+test('CLI --help exits 0 cleanly and blocks path traversal outside cwd unless --allow-outside is set', async () => {
+  const { execFileSync } = require('node:child_process');
+  const scriptPath = path.join(__dirname, '../skills/markdownapi-starter/scripts/convert-url.js');
+  const helpOut = execFileSync(process.execPath, [scriptPath, '--help'], { encoding: 'utf8' });
+  assert.match(helpOut, /Usage: node scripts\/convert-url\.js/);
+
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mdapi-cli-jail-'));
+  const fetchImpl = async () => new Response(`<!doctype html><html><head><title>Safe</title></head><body><article><h1>Safe</h1><p>${'word '.repeat(35)}</p></article></body></html>`, {
+    status: 200,
+    headers: { 'content-type': 'text/html' }
+  });
+  const lookupImpl = (_host, _opts, cb) => cb(null, [{ address: '93.184.216.34', family: 4 }]);
+
+  await assert.rejects(
+    () => starter.run(['https://example.com/doc', '../escaped.md'], { cwd: tempDir, fetchImpl, lookupImpl }),
+    /must stay inside the current working directory/
+  );
+
+  // Symlink / Windows junction escape check
+  const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mdapi-cli-outside-'));
+  const linkInside = path.join(tempDir, 'escape-link');
+  let linkCreated = false;
+  try {
+    await fs.symlink(outsideDir, linkInside, process.platform === 'win32' ? 'junction' : 'dir');
+    linkCreated = true;
+  } catch {
+    // Skip symlink check if platform prohibits unprivileged symlinks
+  }
+  if (linkCreated) {
+    await assert.rejects(
+      () => starter.run(['https://example.com/doc', 'escape-link/pwned.md'], { cwd: tempDir, fetchImpl, lookupImpl }),
+      /resolves outside the current working directory/
+    );
+  }
+  await fs.rm(outsideDir, { recursive: true, force: true });
+
+  const outsideTarget = path.resolve(tempDir, '../allowed-outside.md');
+  try {
+    const allowed = await starter.run(['https://example.com/doc', '../allowed-outside.md', '--allow-outside'], { cwd: tempDir, fetchImpl, lookupImpl });
+    assert.equal(allowed.outputPath, outsideTarget);
+  } finally {
+    await fs.rm(outsideTarget, { force: true });
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
 });
