@@ -26,6 +26,22 @@ test('MCP server validates JSON-RPC 2.0 envelopes and negotiates protocolVersion
   assert.equal(init.result.protocolVersion, '2024-11-05');
   assert.equal(init.result.serverInfo.name, 'markdownapi-mcp');
 
+  const initLatest = await handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 101,
+    method: 'initialize',
+    params: { protocolVersion: '2025-11-25' }
+  });
+  assert.equal(initLatest.result.protocolVersion, '2025-11-25');
+
+  const toolsList = await handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 102,
+    method: 'tools/list'
+  });
+  assert.equal(toolsList.result.tools[0].annotations.readOnlyHint, true);
+  assert.equal(toolsList.result.tools[0].annotations.destructiveHint, false);
+
   const badArgs = await handleJsonRpc({
     jsonrpc: '2.0',
     id: 2,

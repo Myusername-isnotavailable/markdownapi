@@ -11,12 +11,19 @@ const SERVER_INFO = {
   version: '1.1.0'
 };
 
-const SUPPORTED_PROTOCOL_VERSIONS = ['2025-03-26', '2024-11-05'];
+const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
 const TOOLS = [
   {
     name: 'convert_url_to_markdown',
     description: 'Fetch a public HTTP/HTTPS webpage and extract clean, LLM-ready Markdown using Mozilla Readability and Turndown. Blocks local/private networks.',
+    annotations: {
+      title: 'Convert URL to Markdown',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
     inputSchema: {
       type: 'object',
       properties: {
